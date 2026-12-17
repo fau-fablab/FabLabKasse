@@ -27,7 +27,6 @@ import portalocker
 import sqlite3
 from configparser import ConfigParser
 from configparser import Error as ConfigParserError
-import codecs
 from qtpy import QtGui, QtWidgets
 
 
@@ -65,7 +64,8 @@ def setupSigInt():
 def getConfig(path="./"):
     cfg = ConfigParser()
     try:
-        cfg.readfp(codecs.open(path + "config.ini", "r", "utf8"))
+        with open(path + "config.ini", "r", encoding="utf8") as f:
+            cfg.read_file(f)
     except IOError:
         raise Exception(
             "Cannot open configuration file. If you want to try the program and do not have a config, start ./run.py --example or just copy config.ini.example to config.ini"
