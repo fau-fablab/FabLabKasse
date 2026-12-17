@@ -85,7 +85,7 @@ class SelectClientDialog(QtWidgets.QDialog, Ui_SelectClientDialog):
         self.lineEdit_client.setFocus()
 
     def insertIntoLineEdit(self, char):
-        if self.lineEdit_pin.hasFocus():
+        if self.focusWidget() is self.lineEdit_pin:
             self.lineEdit_pin.setText(self.lineEdit_pin.text() + char)
             self.lineEditPINUpdate()
         else:
@@ -93,7 +93,7 @@ class SelectClientDialog(QtWidgets.QDialog, Ui_SelectClientDialog):
             self.lineEditClientUpdate()
 
     def backspaceLineEdit(self):
-        if self.lineEdit_pin.hasFocus():
+        if self.focusWidget() is self.lineEdit_pin:
             oldtext = self.lineEdit_pin.text()
             if oldtext:
                 self.lineEdit_pin.setText(oldtext[:-1])
