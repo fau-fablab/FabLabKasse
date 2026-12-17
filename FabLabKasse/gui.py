@@ -1019,7 +1019,7 @@ class Kassenterminal(Ui_Kassenterminal, QtWidgets.QMainWindow):
 
 def main():
     if "--debug" in sys.argv:
-        logging.warn("FIXME: Here you could add a command to attach a debugger")
+        logging.warning("FIXME: Here you could add a command to attach a debugger")
     # catch SIGINT
     scriptHelper.setupSigInt()
     # setup logging
