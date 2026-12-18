@@ -130,7 +130,7 @@ class MagPosLog:
         self.timestamp_payed = timestamp
         self.cur.execute(
             "UPDATE MagPosLog SET timestamp_payed = ? WHERE id = ?",
-            (timestamp, self.id),
+            (timestamp.isoformat(" ") if timestamp is not None else None, self.id),
         )
         self.con.commit()
 
@@ -145,7 +145,7 @@ class MagPosLog:
                 (
                     self.cardnumber,
                     str(self.amount),
-                    datetime.now(),
+                    datetime.now().isoformat(" "),
                     self.status,
                     self.info,
                     self.payed,
@@ -163,7 +163,7 @@ class MagPosLog:
             (
                 self.cardnumber,
                 str(self.amount),
-                datetime.now(),
+                datetime.now().isoformat(" "),
                 self.status,
                 self.info,
                 self.payed,
@@ -195,7 +195,7 @@ class MagPosLog:
             (
                 kartennummer,
                 str(betrag),
-                datetime.now(),
+                datetime.now().isoformat(" "),
                 Status.transaction_result.value,
                 info,
                 info == Info.transaction_ok.value,

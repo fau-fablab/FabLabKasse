@@ -136,6 +136,6 @@ def finish_log(info=Info.OK):
         id = row[0]
         cur.execute(
             "UPDATE MagPosLog SET datum=(?), status=(?), info=(?) WHERE id=(?)",
-            (datetime.now(), Status.booking_done.value, info.value, id),
+            (datetime.now().isoformat(" "), Status.booking_done.value, info.value, id),
         )
         con.commit()
