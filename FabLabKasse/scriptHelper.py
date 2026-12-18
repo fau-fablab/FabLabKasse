@@ -65,7 +65,7 @@ def setupSigInt():
 def getConfig(path="./"):
     cfg = ConfigParser()
     try:
-        cfg.readfp(codecs.open(path + "config.ini", "r", "utf8"))
+        cfg.read_file(codecs.open(path + "config.ini", "r", "utf8"))
     except IOError:
         raise Exception(
             "Cannot open configuration file. If you want to try the program and do not have a config, start ./run.py --example or just copy config.ini.example to config.ini"
