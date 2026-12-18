@@ -367,8 +367,8 @@ class Kassenterminal(Ui_Kassenterminal, QtWidgets.QMainWindow):
         def checkServiceModeEnabled(showErrorMessage=True):
             # for enabling the service mode, the file ./serviceModeEnabled needs to be newer than 30sec
             try:
-                lastEnabled = datetime.datetime.utcfromtimestamp(
-                    os.lstat("./serviceModeEnabled").st_mtime
+                lastEnabled = datetime.datetime.fromtimestamp(
+                    os.lstat("./serviceModeEnabled").st_mtime, datetime.timezone.utc
                 )
             except OSError:
                 if showErrorMessage:
@@ -380,7 +380,7 @@ class Kassenterminal(Ui_Kassenterminal, QtWidgets.QMainWindow):
                 return
 
             delta = datetime.timedelta(0, 30, 0)
-            now = datetime.datetime.utcnow()
+            now = datetime.datetime.now(datetime.timezone.utc)
             if not (now - delta < lastEnabled < now):
                 if showErrorMessage:
                     QtWidgets.QMessageBox.warning(
