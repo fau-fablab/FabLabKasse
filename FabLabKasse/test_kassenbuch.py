@@ -28,6 +28,7 @@ from .kassenbuch import (
     parse_args,
 )
 from .kassenbuch import argparse_parse_date, argparse_parse_currency
+from .kassenbuch import included_ust, main
 from hypothesis import given, reproduce_failure
 from hypothesis.strategies import text, datetimes
 import dateutil
@@ -38,6 +39,9 @@ import os
 import random
 import tempfile
 from pathlib import Path
+import csv
+import io
+from unittest import mock
 
 
 class KassenbuchTestCase(unittest.TestCase):
@@ -213,3 +217,106 @@ class KassenbuchTestCase(unittest.TestCase):
             self.assertTrue(query)
         else:
             self.assertFalse(query)
+
+
+class UstTestCase(unittest.TestCase):
+    """test the column for the included tax (Umsatzsteuer)"""
+
+    UST_FROM = datetime(2027, 1, 1)
+    BEFORE = datetime(2026, 12, 31, 23, 59, 59)
+
+    def setUp(self):
+        """create a database with one sale before and one after the tax starts"""
+        tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tempdir.cleanup)
+        self.db_file = tempdir.name + "/test.sqlite3"
+        self.kasse = Kasse(self.db_file)
+        self.addCleanup(self.kasse.con.close)
+        for date in [self.BEFORE, self.UST_FROM]:
+            rechnung = Rechnung(datum=date)
+            rechnung.add_position("Testartikel", Decimal("0.50"), anzahl=2)
+            rechnung.store(self.kasse.cur)
+            self.kasse.buchen(
+                [
+                    Buchung("FAUCard", Decimal(1), rechnung=rechnung.id, datum=date),
+                    Buchung("Besucher", Decimal(-1), rechnung=rechnung.id, datum=date),
+                ]
+            )
+        # a transfer is not a sale
+        self.kasse.buchen(
+            [
+                Buchung("A", Decimal(1), kommentar="Umbuchung", datum=self.UST_FROM),
+                Buchung("B", Decimal(-1), kommentar="Umbuchung", datum=self.UST_FROM),
+            ]
+        )
+
+    def export(self, what, *options):
+        """return the rows of the CSV export, without empty lines"""
+        output = io.StringIO()
+        args = parse_args(["export", what, os.devnull, *options])
+        args.outfile.close()
+        args.outfile = output
+        cfg = mock.Mock()
+        cfg.get.return_value = self.db_file
+        cwd = os.getcwd()
+        try:
+            with mock.patch(
+                "FabLabKasse.kassenbuch.parse_args", return_value=args
+            ), mock.patch(
+                "FabLabKasse.kassenbuch.scriptHelper.getConfig", return_value=cfg
+            ):
+                main()
+        finally:
+            os.chdir(cwd)
+        return [row for row in csv.reader(io.StringIO(output.getvalue())) if row]
+
+    def test_included_ust(self):
+        """test calculation and rounding"""
+        for amount, ust in [
+            ("1.00", "0.16"),
+            ("119.00", "19.00"),
+            ("-1.00", "-0.16"),
+            ("0.00", "0.00"),
+            ("-0.01", "0.00"),
+            ("0.595", "0.10"),  # exactly 0.095
+        ]:
+            result = included_ust(Decimal(amount), self.UST_FROM, self.UST_FROM)
+            self.assertEqual(str(result), ust)
+        self.assertIsNone(included_ust(Decimal(1), self.BEFORE, self.UST_FROM))
+
+    def test_export(self):
+        """test the CSV exports with and without tax"""
+        for what, expected in [
+            ("invoices", ["Ust (19%)", "-----", "0,16"]),
+            (
+                "book",
+                ["Ust (19%)", "-----", "-----", "0,16", "-0,16", "-----", "-----"],
+            ),
+        ]:
+            without_ust = self.export(what)
+            with_ust = self.export(what, "--ust-from", "2027-01-01")
+            self.assertEqual([row[-1] for row in with_ust], expected)
+            self.assertEqual([row[:-1] for row in with_ust], without_ust)
+
+    def test_show(self):
+        """test the text output with and without tax"""
+        # the date must be in the past, regardless of when this test is run
+        snapshot_time = datetime(2027, 2, 1)
+
+        def show(**kwargs):
+            return self.kasse.to_string(snapshot_time=snapshot_time, **kwargs)
+
+        self.assertNotIn("Ust", show())
+        self.assertNotIn("-----", show())
+
+        lines = show(ust_invoices_from=self.UST_FROM).split("\n")
+        self.assertEqual(len([l for l in lines if "Ust (19%)" in l]), 1)
+        lines = [l for l in lines if "Testartikel" in l]
+        self.assertTrue(lines[0].endswith(" 1.00 EUR        -----"))
+        self.assertTrue(lines[1].endswith(" 1.00 EUR     0.16 EUR"))
+
+        lines = show(ust_bookings_from=self.UST_FROM).split("\n")
+        self.assertEqual(len([l for l in lines if "Ust (19%)" in l]), 1)
+        self.assertEqual(len([l for l in lines if "----- Rechnung: 1" in l]), 2)
+        self.assertEqual(len([l for l in lines if " 0.16 Rechnung: 2" in l]), 2)
+        self.assertEqual(len([l for l in lines if "----- Umbuchung" in l]), 2)
