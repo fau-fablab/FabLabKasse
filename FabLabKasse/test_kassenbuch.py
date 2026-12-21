@@ -101,7 +101,10 @@ class KassenbuchTestCase(unittest.TestCase):
                 "--ensure-dummy-db",
             ] + command.split(" ")
             cmd_bytes = [x.encode("UTF-8") for x in cmd]
-            result = subprocess.run(cmd_bytes, encoding="UTF-8", capture_output=True)
+            # the client commands only find config.ini in the current directory
+            result = subprocess.run(
+                cmd_bytes, encoding="UTF-8", capture_output=True, cwd=path_to_here
+            )
             self.assertEqual(result.returncode, 0, "Command failed: " + repr(result))
             return result.stdout
 
@@ -118,6 +121,21 @@ class KassenbuchTestCase(unittest.TestCase):
             self.assertTrue(comment in Path(f"{d}/book.csv").read_text())
             call_kb(f"export invoices {d}/invoices.csv")
             # output of invoices is currently not tested
+
+        # client charge / payup: the comment must not be stored as invoice number
+        kasse = Kasse(
+            os.path.dirname(os.path.realpath(__file__)) + "/development.sqlite3"
+        )
+        client_id = Kunde("test_" + randstr, schuldengrenze=Decimal(0)).store(kasse.cur)
+        kasse.con.commit()
+        call_kb(f"client payup {client_id} 5 {comment}")
+        call_kb(f"client charge {client_id} 2 42")
+        client = Kunde.load_from_id(client_id, kasse.cur)
+        kasse.con.close()
+        self.assertEqual(
+            [(b.betrag, b.rechnung, b.kommentar) for b in client.buchungen],
+            [(Decimal(5), None, comment), (Decimal(-2), None, "42")],
+        )
 
     def test_parsing(self):
         """test argument parsing helper"""
