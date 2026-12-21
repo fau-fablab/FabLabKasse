@@ -128,6 +128,15 @@ class KassenbuchTestCase(unittest.TestCase):
             call_kb(f"export invoices {d}/invoices.csv")
             # output of invoices is currently not tested
 
+            # date filter
+            call_kb(f"export book {d}/book.csv --from yesterday")
+            self.assertTrue(comment in Path(f"{d}/book.csv").read_text())
+            for date_filter in ["--from 2999-01-01", "--until 2000-01-01"]:
+                for what in ["book", "invoices"]:
+                    call_kb(f"export {what} {d}/{what}.csv {date_filter}")
+                    lines = Path(f"{d}/{what}.csv").read_text().splitlines()
+                    self.assertEqual(len(lines), 1, "only the header is expected")
+
     def test_parsing(self):
         """test argument parsing helper"""
         self.assertEqual(argparse_parse_currency(" 13,37€ "), Decimal("13.37"))
