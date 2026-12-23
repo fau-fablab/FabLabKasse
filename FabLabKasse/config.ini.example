@@ -83,11 +83,8 @@ log_file=magposlog_development.sqlite3
 ;percent = 19
 ; first day at which the prices include the tax (YYYY-MM-DD); earlier lines show "-----"
 ;from = 2027-01-01
-; how invoice positions show the tax (the tax is always rounded per invoice):
-;   total      - only per invoice: "davon Ust" below the total, and an extra line "Summe" in the CSV export
-;   distribute - each position shows its share, adjusted by up to one cent so that the shares add up
-;   last_line  - only the last position of each invoice shows the tax of the whole invoice
-;invoice_lines = total
+; The tax is calculated and shown per invoice, not per position: "davon Ust" below the total,
+; and an extra line "Summe" per invoice in the CSV export of invoices.
 ; in which outputs the tax is shown (on/off, default: on)
 ;export_invoices = on
 ;export_book = on

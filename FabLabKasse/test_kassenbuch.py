@@ -29,6 +29,7 @@ from .kassenbuch import (
 )
 from .kassenbuch import argparse_parse_date, argparse_parse_currency
 from .kassenbuch import Umsatzsteuer, round_cents, zahlungsarten, main
+from .kassenbuch import UstError, ZahlungsartError
 from hypothesis import given, reproduce_failure
 from hypothesis.strategies import text, datetimes
 import dateutil
@@ -45,7 +46,7 @@ from unittest import mock
 from configparser import ConfigParser
 from decimal import localcontext, ROUND_DOWN
 from fractions import Fraction
-from hypothesis.strategies import decimals, lists
+from hypothesis.strategies import decimals
 
 
 class KassenbuchTestCase(unittest.TestCase):
@@ -246,10 +247,10 @@ class UstTestCase(unittest.TestCase):
             self.kasse.con.commit()
             return r
 
-        def pay_faucard(r):
+        def pay_faucard(r, konto="FAUKarte"):
             self.kasse.buchen(
                 [
-                    Buchung("FAUKarte", r.summe, rechnung=r.id, datum=r.datum),
+                    Buchung(konto, r.summe, rechnung=r.id, datum=r.datum),
                     Buchung("Besucher", -r.summe, rechnung=r.id, datum=r.datum),
                 ]
             )
@@ -267,8 +268,8 @@ class UstTestCase(unittest.TestCase):
         # wrong entry as written by older versions of "client payup" with comment "3"
         kunde.add_buchung(Decimal(5), rechnung=3)
         kunde.store(cur)
-        # 4: no payment found
-        rechnung(self.UST_FROM, ["1.00"])
+        # 4: paid in cash
+        pay_faucard(rechnung(self.UST_FROM, ["1.00"]), konto="Handkasse")
         # a transfer is not a sale
         self.kasse.buchen(
             [
@@ -324,6 +325,14 @@ class UstTestCase(unittest.TestCase):
             ("-0.595", "-0.10"),
             ("19.89", "3.18"),  # receipt from REWE
             ("1234567.89", "197115.88"),
+            # rounding rule: down if the digit after the cents is at most 4, else up
+            ("0.0595", "0.01"),  # tax 0.0095
+            ("0.05355", "0.01"),  # tax 0.00855
+            ("0.0297", "0.00"),  # tax 0.004742...
+            ("0.02975", "0.00"),  # tax 0.00475
+            ("0.11305", "0.02"),  # tax 0.01805
+            ("-0.0297", "0.00"),
+            ("-0.05355", "-0.01"),
         ]:
             self.assertEqual(
                 str(ust.included(Decimal(amount), self.UST_FROM)), expected
@@ -344,17 +353,34 @@ class UstTestCase(unittest.TestCase):
             )
         self.assertEqual(round_cents(Fraction(-1, 1000)).as_tuple().sign, 0)
 
-    @given(lists(decimals(min_value=-1000, max_value=1000, places=3), max_size=20))
-    def test_distribute(self, amounts):
-        """the shares add up to the tax of the total and are at most a cent off"""
+    @given(decimals(min_value=-(10**9), max_value=10**9, places=4))
+    def test_storno(self, amount):
+        """the tax of a cancellation invoice exactly cancels the tax of the original"""
         ust = Umsatzsteuer(Decimal(19), self.UST_FROM)
-        shares = ust.distribute(amounts)
-        total = ust.included(sum(amounts, Decimal(0)), self.UST_FROM)
-        self.assertEqual(sum(shares, Decimal(0)), total)
-        for amount, share in zip(amounts, shares):
-            self.assertLessEqual(
-                abs(share - ust.included(amount, self.UST_FROM)), Decimal("0.01")
-            )
+        tax = ust.included(amount, self.UST_FROM)
+        self.assertEqual(ust.included(-amount, self.UST_FROM), -tax)
+        # and the tax differs from the exact value by at most half a cent
+        exact = Fraction(amount) * 19 / 119
+        self.assertLessEqual(abs(Fraction(tax) - exact), Fraction(1, 200))
+
+    def test_exact_amounts(self):
+        """amounts that are too large, or invoice totals that Decimal rounded, are refused"""
+        ust = Umsatzsteuer(Decimal(19), self.UST_FROM)
+        self.assertEqual(
+            ust.included(Decimal(10**9), self.UST_FROM), Decimal("159663865.55")
+        )
+        for invalid in [Decimal(10**9) + Decimal("0.01"), Decimal("NaN"), 1.5]:
+            with self.assertRaises(UstError, msg=invalid):
+                ust.included(invalid, self.UST_FROM)
+        r = Rechnung(datum=self.UST_FROM)
+        r.add_position("A", Decimal("1.00"))
+        self.assertEqual(r.summe_exact(), 1)
+        # 37 significant digits: the Decimal product is rounded (precision 28)
+        r.add_position(
+            "B", Decimal("1.234567890123456789"), anzahl=Decimal("1.234567890123456789")
+        )
+        with self.assertRaisesRegex(UstError, "rounded"):
+            r.ust_total(ust, str)
 
     def test_config(self):
         """test reading the settings from config.ini"""
@@ -362,13 +388,11 @@ class UstTestCase(unittest.TestCase):
         ust = self.ust()
         self.assertEqual(ust.percent, 19)
         self.assertEqual(ust.from_date, self.UST_FROM)
-        self.assertEqual(ust.invoice_lines, "total")
         self.assertTrue(ust.export_invoices and ust.export_book)
         self.assertTrue(ust.show_invoices and ust.show_bookings)
         self.assertFalse(self.ust(show_bookings="off").show_bookings)
         for invalid in [
             {"from": "01.02.2027"},
-            {"invoice_lines": "foo"},
             {"export_book": "vielleicht"},
             {"percent": "neunzehn"},
             {"percent": "119"},
@@ -388,40 +412,62 @@ class UstTestCase(unittest.TestCase):
                 1: "bezahlt mit FAUKarte",
                 2: "bezahlt mit FAUKarte",
                 3: f"gebucht auf Kunde {self.kunde_id}",
-                4: "unbekannt",
+                4: "bezahlt mit Handkasse",
             },
         )
 
+    def test_zahlungsarten_errors(self):
+        """an invoice without payment, with two payments or a wrong amount is an error"""
+        cur = self.kasse.cur
+
+        def check(regex):
+            with self.assertRaisesRegex(ZahlungsartError, regex):
+                zahlungsarten(cur, self.kasse.rechnungen)
+            # show and export stop with an error message
+            for action in [
+                lambda: self.export("invoices", self.ust_config()),
+                lambda: self.export("invoices", self.config()),
+            ]:
+                with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                    action()
+            with self.assertRaises(ZahlungsartError):
+                self.kasse.to_string(snapshot_time=datetime(2027, 2, 1))
+
+        r = Rechnung(datum=self.UST_FROM)
+        r.add_position("Testartikel", Decimal("2.00"))
+        r.store(cur)
+        self.kasse.con.commit()
+        check(f"invoice {r.id} has no payment")
+        self.kasse.buchen(
+            [
+                Buchung("FAUKarte", Decimal(2), rechnung=r.id, datum=r.datum),
+                Buchung("Besucher", Decimal(-2), rechnung=r.id, datum=r.datum),
+                Buchung("Handkasse", Decimal(2), rechnung=r.id, datum=r.datum),
+                Buchung("Besucher", Decimal(-2), rechnung=r.id, datum=r.datum),
+            ]
+        )
+        check(f"invoice {r.id} has 2 payments")
+        self.kasse.buchen(
+            [
+                Buchung("FAUKarte", Decimal(1), rechnung=1, datum=r.datum),
+                Buchung("Besucher", Decimal(-1), rechnung=1, datum=r.datum),
+            ]
+        )
+        check("invoice 1: booking of 1(.00)? on FAUKarte does not match")
+
     def test_export_invoices(self):
-        """test the CSV export of invoices in all modes"""
+        """test the CSV export of invoices"""
         without_ust = self.export("invoices", self.config())
         self.assertEqual(without_ust[0][-1], "ZAHLUNGSART")
         self.assertEqual(
             [row[-1] for row in without_ust[1:]],
             ["bezahlt mit FAUKarte"] * 5
             + [f"gebucht auf Kunde {self.kunde_id}"] * 2
-            + ["unbekannt"],
+            + ["bezahlt mit Handkasse"],
         )
-        expected = {
-            "distribute": [
-                "-----",
-                "-----",
-                "0,01",
-                "0,02",
-                "0,02",
-                "0,32",
-                "-0,08",
-                "0,16",
-            ],
-            "last_line": ["", "-----", "", "", "0,05", "", "0,24", "0,16"],
-        }
-        for mode, column in expected.items():
-            rows = self.export("invoices", self.ust_config(invoice_lines=mode))
-            self.assertEqual(rows[0][-1], "Ust (19%)")
-            self.assertEqual([row[-1] for row in rows[1:]], column, mode)
-            self.assertEqual([row[:-1] for row in rows], without_ust, mode)
-        # mode "total": positions without tax, an extra line per invoice
+        # positions without tax, an extra line per invoice with total and tax
         rows = self.export("invoices", self.ust_config())
+        self.assertEqual(rows[0], without_ust[0] + ["Ust (19%)"])
         totals = [row for row in rows if row[2] == "Summe"]
         self.assertEqual(
             [(row[0], row[6], row[-1]) for row in totals],
@@ -445,7 +491,17 @@ class UstTestCase(unittest.TestCase):
         rows = self.export("book", self.ust_config())
         self.assertEqual(
             [row[-1] for row in rows],
-            ["Ust (19%)", "-----", "-----", "0,05", "-0,05", "-----", "-----"],
+            [
+                "Ust (19%)",
+                "-----",
+                "-----",
+                "0,05",
+                "-0,05",
+                "0,16",
+                "-0,16",
+                "-----",
+                "-----",
+            ],
         )
         self.assertEqual([row[:-1] for row in rows], without_ust)
         self.assertEqual(
@@ -459,7 +515,7 @@ class UstTestCase(unittest.TestCase):
             self.export("book", cfg)
 
     def test_show(self):
-        """test the text output in all modes"""
+        """test the text output"""
         # the date must be in the past, regardless of when this test is run
         snapshot_time = datetime(2027, 2, 1)
 
@@ -475,10 +531,10 @@ class UstTestCase(unittest.TestCase):
         self.assertNotIn("Ust", without_ust)
         self.assertEqual(without_ust.count("Zahlungsart: bezahlt mit FAUKarte"), 2)
         self.assertIn(f"Zahlungsart: gebucht auf Kunde {self.kunde_id}", without_ust)
-        self.assertIn("Zahlungsart: unbekannt", without_ust)
+        self.assertIn("Zahlungsart: bezahlt mit Handkasse", without_ust)
 
         text = show()
-        # mode "total": positions unchanged, tax below the total
+        # positions unchanged, tax below the total
         self.assertEqual(positions(text), positions(without_ust))
         for total in ["-----", "0,05 EUR", "0,24 EUR", "0,16 EUR"]:
             self.assertIn(f"davon Ust (19%): {total}\n", text)
@@ -487,15 +543,6 @@ class UstTestCase(unittest.TestCase):
         self.assertEqual(
             len([l for l in text.split("\n") if "----- Umbuchung" in l]), 2
         )
-
-        lines = positions(show(invoice_lines="distribute"))
-        self.assertEqual(
-            [l.replace(" EUR", "").split()[-1] for l in lines],
-            ["-----", "-----", "0.01", "0.02", "0.02", "0.32", "-0.08", "0.16"],
-        )
-        lines = positions(show(invoice_lines="last_line"))
-        self.assertTrue(lines[1].endswith("-----") and lines[4].endswith("0.05 EUR"))
-        self.assertTrue(lines[0].endswith("1.50 EUR" + " " * 13))
 
         text = show(show_invoices="off")
         self.assertNotIn("davon", text)
