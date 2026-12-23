@@ -33,7 +33,9 @@ from __future__ import absolute_import
 import sqlite3
 import argparse
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+import math
 import dateutil.parser
 import csv
 import io
@@ -43,7 +45,7 @@ import sys
 import os
 import random
 import doctest
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 
 import locale
 
@@ -65,12 +67,10 @@ from FabLabKasse import scriptHelper
 # format for serializing the date to SQLite
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
 
-# value added tax (Umsatzsteuer) in percent, included in the prices
-UST_PERCENT = 19
-# column title for the included tax
-UST_TITLE = f"Ust ({UST_PERCENT}%)"
 # shown instead of an amount if the line does not include tax
 UST_NONE = "-----"
+# possible values for invoice_lines in section [umsatzsteuer] of config.ini
+UST_INVOICE_LINES = ["total", "distribute", "last_line"]
 
 
 def date2str(date: datetime) -> str:
@@ -139,26 +139,160 @@ def moneyfmt(value, places=2, curr="", sep=".", dp=",", pos="", neg="-", trailne
     return "".join(reversed(result))
 
 
-def included_ust(
-    amount: Decimal, date: datetime, ust_from: datetime
-) -> Optional[Decimal]:
+def round_cents(value: Fraction) -> Decimal:
     """
-    Get the tax (Umsatzsteuer) included in a gross amount, rounded to cents.
+    Round to cents, halves away from zero (symmetric for negative values).
 
-    :param amount: gross amount
-    :param date: date of the sale
-    :param ust_from: first date at which prices include tax
-    :return: included tax, or None if the sale was before ust_from
+    The calculation is exact and does not depend on the decimal context.
 
-    >>> included_ust(Decimal("1.00"), datetime(2027, 1, 1), datetime(2027, 1, 1))
-    Decimal('0.16')
-    >>> included_ust(Decimal("1.00"), datetime(2026, 12, 31), datetime(2027, 1, 1))
+    >>> round_cents(Fraction("0.095"))
+    Decimal('0.10')
+    >>> round_cents(Fraction("-0.095"))
+    Decimal('-0.10')
+    >>> round_cents(Fraction("-0.004"))
+    Decimal('0.00')
     """
-    if date < ust_from:
-        return None
-    ust = amount * UST_PERCENT / (100 + UST_PERCENT)
-    # adding 0 turns "-0.00" into "0.00"
-    return ust.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) + 0
+    cents = math.floor(abs(value) * 100 + Fraction(1, 2))
+    sign = "-" if value < 0 and cents != 0 else ""
+    return Decimal(f"{sign}{cents // 100}.{cents % 100:02}")
+
+
+class Umsatzsteuer(object):
+    """
+    Settings for showing the tax (Umsatzsteuer) that is included in the prices.
+
+    Read from section [umsatzsteuer] of config.ini, see :meth:`from_config`.
+
+    :param percent: tax rate in percent
+    :param from_date: first day at which the prices include the tax
+    :param invoice_lines: how the tax is shown for invoice positions,
+        see config.ini.example
+    :param export_invoices, export_book, show_invoices, show_bookings:
+        in which outputs the tax is shown
+    """
+
+    def __init__(
+        self,
+        percent: Decimal,
+        from_date: datetime,
+        invoice_lines: str = "total",
+        export_invoices: bool = True,
+        export_book: bool = True,
+        show_invoices: bool = True,
+        show_bookings: bool = True,
+    ):
+        if not 0 < percent < 100:
+            raise ValueError(f"percent must be between 0 and 100, not {percent}")
+        if invoice_lines not in UST_INVOICE_LINES:
+            raise ValueError(
+                f"invoice_lines must be one of {', '.join(UST_INVOICE_LINES)}, "
+                f"not '{invoice_lines}'"
+            )
+        self.percent = Decimal(percent)
+        self.from_date = from_date
+        self.invoice_lines = invoice_lines
+        self.export_invoices = export_invoices
+        self.export_book = export_book
+        self.show_invoices = show_invoices
+        self.show_bookings = show_bookings
+        self.title = f"Ust ({self.percent}%)"
+
+    @classmethod
+    def from_config(cls, cfg) -> Optional["Umsatzsteuer"]:
+        """
+        read settings from section [umsatzsteuer] of the configuration
+
+        :return: settings, or None if the section does not exist
+        :raise ValueError: if the settings are invalid
+        """
+        if not cfg.has_section("umsatzsteuer"):
+            return None
+        section = cfg["umsatzsteuer"]
+        try:
+            return cls(
+                percent=Decimal(section["percent"]),
+                from_date=datetime.strptime(section["from"], "%Y-%m-%d"),
+                invoice_lines=section.get("invoice_lines", "total"),
+                export_invoices=section.getboolean("export_invoices", True),
+                export_book=section.getboolean("export_book", True),
+                show_invoices=section.getboolean("show_invoices", True),
+                show_bookings=section.getboolean("show_bookings", True),
+            )
+        except KeyError as e:
+            raise ValueError(f"config.ini, section [umsatzsteuer]: {e} is missing")
+        except (ValueError, InvalidOperation) as e:
+            raise ValueError(f"config.ini, section [umsatzsteuer]: {e!r}")
+
+    def _exact(self, amount: Decimal) -> Fraction:
+        """exact tax included in amount"""
+        percent = Fraction(self.percent)
+        return Fraction(amount) * percent / (100 + percent)
+
+    def included(self, amount: Decimal, date: datetime) -> Optional[Decimal]:
+        """
+        tax included in amount, rounded to cents
+
+        :return: tax, or None if date is before from_date
+
+        >>> ust = Umsatzsteuer(Decimal(19), datetime(2027, 1, 1))
+        >>> ust.included(Decimal("1.00"), datetime(2027, 1, 1))
+        Decimal('0.16')
+        >>> ust.included(Decimal("1.00"), datetime(2026, 12, 31))
+        """
+        if date < self.from_date:
+            return None
+        return round_cents(self._exact(amount))
+
+    def distribute(self, amounts: List[Decimal]) -> List[Decimal]:
+        """
+        tax for each of the given amounts, rounded such that the results add up to the
+        rounded tax of the total (largest remainder method, ties: first amount wins)
+
+        >>> ust = Umsatzsteuer(Decimal(19), datetime(2027, 1, 1))
+        >>> ust.distribute([Decimal("0.10")] * 3)
+        [Decimal('0.01'), Decimal('0.02'), Decimal('0.02')]
+        """
+        exact = [self._exact(a) for a in amounts]
+        result = [round_cents(e) for e in exact]
+        total = round_cents(self._exact(sum(amounts, Decimal(0))))
+        missing_cents = int((total - sum(result, Decimal(0))) * 100)
+        # adjust the amounts that were rounded the most in the other direction
+        order = sorted(
+            range(len(amounts)),
+            key=lambda i: exact[i] - Fraction(result[i]),
+            reverse=missing_cents > 0,
+        )
+        for i in order[: abs(missing_cents)]:
+            result[i] += Decimal("0.01") if missing_cents > 0 else Decimal("-0.01")
+        return result
+
+
+def zahlungsarten(cur, rechnungen) -> Dict[int, str]:
+    """
+    describe how each of the given invoices was paid, e.g. "bezahlt mit FAUKarte"
+    or "gebucht auf Kunde 123"
+
+    :return: {invoice id: description}
+    """
+    summen = {r.id: r.summe for r in rechnungen}
+    result: Dict[int, List[str]] = {r.id: [] for r in rechnungen}
+    cur.execute(
+        "SELECT rechnung, konto FROM buchung "
+        "WHERE rechnung IS NOT NULL AND konto != 'Besucher' ORDER BY id"
+    )
+    for rechnung, konto in cur.fetchall():
+        if rechnung in result:
+            result[rechnung].append(f"bezahlt mit {konto}")
+    cur.execute(
+        "SELECT rechnung, kunde, betrag FROM kundenbuchung "
+        "WHERE typeof(rechnung) = 'integer' ORDER BY id"
+    )
+    for rechnung, kunde, betrag in cur.fetchall():
+        # the amount is checked because older versions of "kassenbuch.py client payup"
+        # wrongly stored comments as invoice number
+        if rechnung in result and Decimal(betrag) == -summen[rechnung]:
+            result[rechnung].append(f"gebucht auf Kunde {kunde}")
+    return {i: ", ".join(texts) or "unbekannt" for i, texts in result.items()}
 
 
 def load_tests(loader, tests, ignore):
@@ -210,34 +344,63 @@ class Rechnung(object):
     def summe_position(self, pos):
         return pos["anzahl"] * pos["einzelpreis"]
 
-    def ust_position(self, pos, ust_from: datetime) -> Optional[Decimal]:
-        """tax included in the position, see :func:`included_ust`"""
-        return included_ust(self.summe_position(pos), self.datum, ust_from)
-
-    # column titles for the positions in to_string() with ust_from
-    header_ust = (
-        f"    {'ANZAHL':>7} {'EINHEIT':<8} {'ARTIKEL':<45} "
-        f"{'EINZELPREIS':>12} {'SUMME':>12} {UST_TITLE:>12}\n"
-    )
-
-    def to_string(self, ust_from: Optional[datetime] = None):
+    def ust_columns(self, ust: Umsatzsteuer, fmt) -> Tuple[List[str], str]:
         """
-        :param ust_from: if given, append a column with the included tax,
-                         see :func:`included_ust`
+        texts for the tax column of each position, and the tax of the whole invoice
+
+        Depending on ust.invoice_lines, the positions show nothing, a share of the tax,
+        or (only the last position) the tax of the whole invoice.
+
+        :param fmt: function that formats an amount (Decimal) as string
+        :return: (list of texts for the positions, text for the whole invoice)
+        """
+        total = ust.included(self.summe, self.datum)
+        total_str = UST_NONE if total is None else fmt(total)
+        n = len(self.positionen)
+        if ust.invoice_lines == "distribute":
+            if total is None:
+                return [UST_NONE] * n, total_str
+            amounts = [self.summe_position(p) for p in self.positionen]
+            return [fmt(x) for x in ust.distribute(amounts)], total_str
+        lines = [""] * n
+        if ust.invoice_lines == "last_line" and n:
+            lines[-1] = total_str
+        return lines, total_str
+
+    @staticmethod
+    def header_ust(ust: Umsatzsteuer) -> str:
+        """column titles for the positions in to_string() with a tax column"""
+        return (
+            f"    {'ANZAHL':>7} {'EINHEIT':<8} {'ARTIKEL':<45} "
+            f"{'EINZELPREIS':>12} {'SUMME':>12} {ust.title:>12}\n"
+        )
+
+    def to_string(
+        self, ust: Optional[Umsatzsteuer] = None, zahlungsart: Optional[str] = None
+    ):
+        """
+        :param ust: if given, show the included tax, see :meth:`ust_columns`
+        :param zahlungsart: if given, show how the invoice was paid, see :func:`zahlungsarten`
         """
         s = f"Rechnungsnr.: {self.id}\nDatum: {self.datum:%Y-%m-%d %H:%M}\n"
+        if zahlungsart:
+            s += f"Zahlungsart: {zahlungsart}\n"
+        line_column = ust is not None and ust.invoice_lines != "total"
+        if ust:
+            lines, _ = self.ust_columns(ust, lambda x: f"{x:.2f} EUR")
 
-        for p in self.positionen:
+        for i, p in enumerate(self.positionen):
             s += "    {anzahl:>7.2f} {einheit:<8} {artikel:<45} {einzelpreis:>8.3f} EUR {gesamtpreis:>8.2f} EUR".format(
                 gesamtpreis=self.summe_position(p), **p
             )
-            if ust_from:
-                ust = self.ust_position(p, ust_from)
-                ust_str = UST_NONE if ust is None else f"{ust:.2f} EUR"
-                s += f" {ust_str:>12}"
+            if line_column:
+                s += f" {lines[i]:>12}"
             s += "\n"
 
         s += "Summe: " + moneyfmt(self.summe) + " EUR\n"
+        if ust:
+            _, total = self.ust_columns(ust, lambda x: moneyfmt(x) + " EUR")
+            s += f"davon {ust.title}: {total}\n"
 
         return s
 
@@ -449,19 +612,19 @@ class Buchung(object):
             s = "KEINE BESCHREIBUNG"
         return s
 
-    def ust(self, ust_from: datetime) -> Optional[Decimal]:
+    def ust(self, ust: Umsatzsteuer) -> Optional[Decimal]:
         """
-        tax included in the amount, see :func:`included_ust`
+        tax included in the amount, see :meth:`Umsatzsteuer.included`
 
         None for bookings without an invoice (e.g. transfers), these are not sales.
         """
         if not self.rechnung:
             return None
-        return included_ust(self.betrag, self.datum, ust_from)
+        return ust.included(self.betrag, self.datum)
 
-    def to_string(self, ust_from: Optional[datetime] = None):
+    def to_string(self, ust: Optional[Umsatzsteuer] = None):
         """
-        :param ust_from: if given, add a column with the included tax, see :meth:`ust`
+        :param ust: if given, add a column with the included tax, see :meth:`ust`
         """
         formatstr = ""
 
@@ -473,9 +636,9 @@ class Buchung(object):
             formatstr = "{datum:%Y-%m-%d %H:%M} {konto:<13}            {betrag:>7.2f}         {beschreibung}"
 
         beschreibung = self.beschreibung
-        if ust_from:
-            ust = self.ust(ust_from)
-            ust_str = UST_NONE if ust is None else f"{abs(ust):.2f}"
+        if ust:
+            amount = self.ust(ust)
+            ust_str = UST_NONE if amount is None else f"{abs(amount):.2f}"
             beschreibung = f"{ust_str:>11} {beschreibung}"
 
         return formatstr.format(
@@ -488,8 +651,11 @@ class Buchung(object):
     header = (
         "DATUM            SOLLKONTO    HABENKONTO    SOLL    HABEN   BESCHREIBUNG\n"
     )
-    # column titles for to_string() with ust_from
-    header_ust = header.replace("BESCHREIBUNG", f"{UST_TITLE} BESCHREIBUNG")
+
+    @staticmethod
+    def header_ust(ust: Umsatzsteuer) -> str:
+        """column titles for to_string() with a tax column"""
+        return Buchung.header.replace("BESCHREIBUNG", f"{ust.title} BESCHREIBUNG")
 
     def __repr__(self):
         s = "<%s(id=%s, datum=%s, konto=%s, rechnung=%s, betrag=%s, kommentar=%s)>" % (
@@ -732,8 +898,7 @@ class Kasse(object):
         until_date=None,
         snapshot_time=None,
         show_receipts=True,
-        ust_invoices_from=None,
-        ust_bookings_from=None,
+        ust: Optional[Umsatzsteuer] = None,
     ):
         # TODO saldo vorher und nachher mit ausgeben
         """
@@ -746,12 +911,9 @@ class Kasse(object):
                               :meth:`summary_to_string`. It will be used if `until_date` is not set.
         :type snapshot_time: datetime.datetime | None
         :param boolean show_receipts: output receipts
-        :param ust_invoices_from: if given, show the included tax for each invoice position,
-                                  starting at this date
-        :param ust_bookings_from: if given, show the included tax for each booking,
-                                  starting at this date
-        :type ust_invoices_from: datetime.datetime | None
-        :type ust_bookings_from: datetime.datetime | None
+        :param ust: if given, show the included tax, depending on
+                    ust.show_invoices and ust.show_bookings
+        :type ust: Umsatzsteuer | None
         """
 
         s = ""
@@ -770,18 +932,21 @@ class Kasse(object):
         if from_date:
             s += self.summary_to_string(from_date) + "\n\n\n"
         s += "Buchungen:\n"
-        s += Buchung.header_ust if ust_bookings_from else Buchung.header
+        ust_bookings = ust if ust and ust.show_bookings else None
+        ust_invoices = ust if ust and ust.show_invoices else None
+        s += Buchung.header_ust(ust_bookings) if ust_bookings else Buchung.header
         buchungen = self.get_buchungen(from_date, filter_until_date)
         for b in buchungen:
-            s += b.to_string(ust_from=ust_bookings_from) + "\n"
+            s += b.to_string(ust=ust_bookings) + "\n"
 
         if show_receipts:
             rechnungen = self.get_rechnungen(from_date, filter_until_date)
             s += "\n\nRechnungen:\n"
-            if ust_invoices_from:
-                s += Rechnung.header_ust
+            if ust_invoices and ust_invoices.invoice_lines != "total":
+                s += Rechnung.header_ust(ust_invoices)
+            zahlungsart = zahlungsarten(self.cur, rechnungen)
             for r in rechnungen:
-                s += r.to_string(ust_from=ust_invoices_from) + "\n"
+                s += r.to_string(ust=ust_invoices, zahlungsart=zahlungsart[r.id]) + "\n"
 
         konto_saldi = {}
         for b in buchungen:
@@ -1019,10 +1184,14 @@ class Kunde(object):
             details += "\n\n"
             # output receipts if a SQL cursor object is given
             if cur:
-                details += "\n\n".join(
-                    Rechnung.load_from_id(b.rechnung, cur).to_string()
+                rechnungen = [
+                    Rechnung.load_from_id(b.rechnung, cur)
                     for b in self.buchungen
                     if isinstance(b.rechnung, int)
+                ]
+                zahlungsart = zahlungsarten(cur, rechnungen)
+                details += "\n\n".join(
+                    r.to_string(zahlungsart=zahlungsart[r.id]) for r in rechnungen
                 )
             return summary + "\n\n" + details
 
@@ -1303,24 +1472,6 @@ def parse_args(argv=sys.argv[1:]):
         dest="until_date",
         help=DATE_HELP,
     ).completer = date_argcomplete
-    parser_show.add_argument(
-        "--ust-invoices-from",
-        action="store",
-        type=argparse_parse_date,
-        metavar="date",
-        dest="ust_invoices_from",
-        help=f"add a column '{UST_TITLE.replace('%', '%%')}' with the included tax for each invoice line, "
-        "starting at this date. " + DATE_HELP,
-    ).completer = date_argcomplete
-    parser_show.add_argument(
-        "--ust-bookings-from",
-        action="store",
-        type=argparse_parse_date,
-        metavar="date",
-        dest="ust_bookings_from",
-        help=f"add a column '{UST_TITLE.replace('%', '%%')}' with the included tax for each booking, "
-        "starting at this date. " + DATE_HELP,
-    ).completer = date_argcomplete
     # export
     parser_export = subparsers.add_parser(
         "export",
@@ -1364,15 +1515,6 @@ def parse_args(argv=sys.argv[1:]):
         choices=["csv"],
         help="format for the output file (default csv)",
     )
-    parser_export.add_argument(
-        "--ust-from",
-        action="store",
-        type=argparse_parse_date,
-        metavar="date",
-        dest="ust_from",
-        help=f"add a column '{UST_TITLE.replace('%', '%%')}' with the included tax for each line, "
-        "starting at this date. " + DATE_HELP,
-    ).completer = date_argcomplete
     # summary
     parser_summary = subparsers.add_parser(
         "summary",
@@ -1616,6 +1758,14 @@ def main():
     if "comment" in args:
         args.comment = " ".join(args.comment)
 
+    def get_ust() -> Optional[Umsatzsteuer]:
+        """settings for the tax, exit with an error message if they are invalid"""
+        try:
+            return Umsatzsteuer.from_config(cfg)
+        except ValueError as e:
+            print(f"[!] {e}", file=sys.stderr)
+            sys.exit(1)
+
     if args.action == "show":
         print(
             k.to_string(
@@ -1623,27 +1773,28 @@ def main():
                 until_date=args.until_date,
                 snapshot_time=startup_time,
                 show_receipts=not args.hide_receipts,
-                ust_invoices_from=args.ust_invoices_from,
-                ust_bookings_from=args.ust_bookings_from,
+                ust=get_ust(),
             )
         )
     elif args.action == "export":
-        # optional last column: included tax
-        ust_header = [UST_TITLE] if args.ust_from else []
+        ust = get_ust()
+        ust_book = ust if ust and ust.export_book else None
+        ust_invoices = ust if ust and ust.export_invoices else None
 
-        def ust_column(get_ust) -> list:
-            """format get_ust(ust_from) as additional column, if requested"""
-            if not args.ust_from:
-                return []
-            ust = get_ust(args.ust_from)
-            return [UST_NONE if ust is None else locale.currency(ust, symbol=False)]
+        def currency(amount: Decimal) -> str:
+            return locale.currency(amount, symbol=False)
+
+        def book_ust_column(b: Buchung) -> str:
+            amount = b.ust(ust_book)
+            return UST_NONE if amount is None else currency(amount)
 
         if args.what == "book":
             # TODO Use csv.DictWriter
             writer = csv.writer(args.outfile)
             # Header
             writer.writerow(
-                ["DATUM", "KONTO", "BETRAG", "RECH.NR.", "KOMMENTAR"] + ust_header
+                ["DATUM", "KONTO", "BETRAG", "RECH.NR.", "KOMMENTAR"]
+                + ([ust_book.title] if ust_book else [])
             )
             # Content
             for b in k.buchungen:
@@ -1655,7 +1806,7 @@ def main():
                         str(b.rechnung),
                         str(b.kommentar),
                     ]
-                    + ust_column(b.ust)
+                    + ([book_ust_column(b)] if ust_book else [])
                 )
         elif args.what == "invoices":
             writer = csv.writer(args.outfile)
@@ -1670,12 +1821,17 @@ def main():
                     "EINZELPREIS",
                     "SUMME",
                     "PRODUKT NR.",
+                    "ZAHLUNGSART",
                 ]
-                + ust_header
+                + ([ust_invoices.title] if ust_invoices else [])
             )
             # Content
-            for r in k.rechnungen:
-                for p in r.positionen:
+            rechnungen = k.rechnungen
+            zahlungsart = zahlungsarten(k.cur, rechnungen)
+            for r in rechnungen:
+                if ust_invoices:
+                    ust_lines, ust_total = r.ust_columns(ust_invoices, currency)
+                for i, p in enumerate(r.positionen):
                     writer.writerow(
                         [
                             str(r.id),
@@ -1686,8 +1842,25 @@ def main():
                             locale.currency(p["einzelpreis"], symbol=False),
                             locale.currency(r.summe_position(p), symbol=False),
                             p["produkt_ref"],
+                            zahlungsart[r.id],
                         ]
-                        + ust_column(lambda ust_from: r.ust_position(p, ust_from))
+                        + ([ust_lines[i]] if ust_invoices else [])
+                    )
+                if ust_invoices and ust_invoices.invoice_lines == "total":
+                    # extra line with the total and the tax of the whole invoice
+                    writer.writerow(
+                        [
+                            str(r.id),
+                            str(r.datum),
+                            "Summe",
+                            "",
+                            "",
+                            "",
+                            currency(r.summe),
+                            "",
+                            zahlungsart[r.id],
+                            ust_total,
+                        ]
                     )
                 writer.writerow([])
     elif args.action == "summary":

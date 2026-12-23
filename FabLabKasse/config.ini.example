@@ -76,5 +76,20 @@ device_name=MagnaCarta
 device_port=/home/vagrant/FabLabKasse/FabLabKasse/faucardPayment/magpos/emulator/fake-serial-dev
 log_file=magposlog_development.sqlite3
 
-
-
+; Show the tax (Umsatzsteuer) included in the prices in "kassenbuch.py show" and
+; "kassenbuch.py export". Without this section, no tax is shown.
+;[umsatzsteuer]
+; tax rate in percent
+;percent = 19
+; first day at which the prices include the tax (YYYY-MM-DD); earlier lines show "-----"
+;from = 2027-01-01
+; how invoice positions show the tax (the tax is always rounded per invoice):
+;   total      - only per invoice: "davon Ust" below the total, and an extra line "Summe" in the CSV export
+;   distribute - each position shows its share, adjusted by up to one cent so that the shares add up
+;   last_line  - only the last position of each invoice shows the tax of the whole invoice
+;invoice_lines = total
+; in which outputs the tax is shown (on/off, default: on)
+;export_invoices = on
+;export_book = on
+;show_invoices = on
+;show_bookings = on
