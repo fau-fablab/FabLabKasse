@@ -1,1 +1,7 @@
 .hypothesis/examples.db merge=hypothesisdb
+
+# Scripts run inside the Linux VM (Vagrant shared folder), also when the repository is
+# checked out on Windows: always use Unix line endings for them
+*.sh text eol=lf
+*.py text eol=lf
+Vagrantfile text eol=lf
