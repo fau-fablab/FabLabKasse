@@ -28,7 +28,7 @@ from .kassenbuch import (
     parse_args,
 )
 from .kassenbuch import argparse_parse_date, argparse_parse_currency
-from .kassenbuch import Umsatzsteuer, round_cents, zahlungsarten, main
+from .kassenbuch import Steuerregeln, UstAnzeige, round_cents, main
 from .kassenbuch import UstError, ZahlungsartError
 from hypothesis import given, reproduce_failure
 from hypothesis.strategies import text, datetimes
@@ -232,6 +232,9 @@ class UstTestCase(unittest.TestCase):
 
     def setUp(self):
         """create a database with invoices before and after the tax starts"""
+        Steuerregeln.setzen(Steuerregeln({self.UST_FROM: Decimal(19)}))
+        # read from config.ini again in other tests
+        self.addCleanup(Steuerregeln.setzen, None)
         tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(tempdir.cleanup)
         self.db_file = tempdir.name + "/test.sqlite3"
@@ -289,10 +292,7 @@ class UstTestCase(unittest.TestCase):
 
     def ust_config(self, **settings) -> ConfigParser:
         """configuration with 19 % from 2027-01-01 and the given further settings"""
-        return self.config(percent="19", **{"from": "2027-01-01"}, **settings)
-
-    def ust(self, **settings) -> Umsatzsteuer:
-        return Umsatzsteuer.from_config(self.ust_config(**settings))
+        return self.config(**{"2027-01-01": "19"}, **settings)
 
     def export(self, what, cfg):
         """return the rows of the CSV export, without empty lines"""
@@ -301,6 +301,8 @@ class UstTestCase(unittest.TestCase):
         args.outfile.close()
         args.outfile = output
         cwd = os.getcwd()
+        # main() sets the rules from cfg; restore those of the test afterwards
+        regeln = Steuerregeln.aktuell()
         try:
             with mock.patch(
                 "FabLabKasse.kassenbuch.parse_args", return_value=args
@@ -310,11 +312,12 @@ class UstTestCase(unittest.TestCase):
                 main()
         finally:
             os.chdir(cwd)
+            Steuerregeln.setzen(regeln)
         return [row for row in csv.reader(io.StringIO(output.getvalue())) if row]
 
     def test_round_cents(self):
         """test calculation and rounding, also symmetric for negative amounts"""
-        ust = Umsatzsteuer(Decimal(19), self.UST_FROM)
+        ust = Steuerregeln({self.UST_FROM: Decimal(19)})
         for amount, expected in [
             ("1.00", "0.16"),
             ("119.00", "19.00"),
@@ -338,7 +341,7 @@ class UstTestCase(unittest.TestCase):
                 str(ust.included(Decimal(amount), self.UST_FROM)), expected
             )
         # 7 %, receipt from REWE
-        ust7 = Umsatzsteuer(Decimal("7.0"), self.UST_FROM)
+        ust7 = Steuerregeln({self.UST_FROM: Decimal("7.0")})
         self.assertEqual(
             ust7.included(Decimal("59.72"), self.UST_FROM), Decimal("3.91")
         )
@@ -356,7 +359,7 @@ class UstTestCase(unittest.TestCase):
     @given(decimals(min_value=-(10**9), max_value=10**9, places=4))
     def test_storno(self, amount):
         """the tax of a cancellation invoice exactly cancels the tax of the original"""
-        ust = Umsatzsteuer(Decimal(19), self.UST_FROM)
+        ust = Steuerregeln({self.UST_FROM: Decimal(19)})
         tax = ust.included(amount, self.UST_FROM)
         self.assertEqual(ust.included(-amount, self.UST_FROM), -tax)
         # and the tax differs from the exact value by at most half a cent
@@ -365,7 +368,7 @@ class UstTestCase(unittest.TestCase):
 
     def test_exact_amounts(self):
         """amounts that are too large, or invoice totals that Decimal rounded, are refused"""
-        ust = Umsatzsteuer(Decimal(19), self.UST_FROM)
+        ust = Steuerregeln({self.UST_FROM: Decimal(19)})
         self.assertEqual(
             ust.included(Decimal(10**9), self.UST_FROM), Decimal("159663865.55")
         )
@@ -380,34 +383,86 @@ class UstTestCase(unittest.TestCase):
             "B", Decimal("1.234567890123456789"), anzahl=Decimal("1.234567890123456789")
         )
         with self.assertRaisesRegex(UstError, "rounded"):
-            r.ust_total(ust, str)
+            r.ust
 
     def test_config(self):
         """test reading the settings from config.ini"""
-        self.assertIsNone(Umsatzsteuer.from_config(self.config()))
-        ust = self.ust()
-        self.assertEqual(ust.percent, 19)
-        self.assertEqual(ust.from_date, self.UST_FROM)
-        self.assertTrue(ust.export_invoices and ust.export_book)
-        self.assertTrue(ust.show_invoices and ust.show_bookings)
-        self.assertFalse(self.ust(show_bookings="off").show_bookings)
-        for invalid in [
-            {"from": "01.02.2027"},
-            {"export_book": "vielleicht"},
-            {"percent": "neunzehn"},
-            {"percent": "119"},
+        # without section [umsatzsteuer]: no tax, and no tax column
+        regeln = Steuerregeln.from_config(self.config())
+        self.assertEqual(regeln.rates, [])
+        self.assertIsNone(regeln.included(Decimal(1), datetime(2030, 1, 1)))
+        self.assertFalse(any(vars(UstAnzeige.from_config(self.config())).values()))
+        # with it: every output shows the tax unless switched off
+        regeln = Steuerregeln.from_config(self.ust_config())
+        self.assertEqual(regeln.rates, [(self.UST_FROM, Decimal(19))])
+        self.assertEqual(regeln.title, "Ust (19%)")
+        self.assertTrue(all(vars(UstAnzeige.from_config(self.ust_config())).values()))
+        anzeige = UstAnzeige.from_config(self.ust_config(show_bookings="off"))
+        self.assertFalse(anzeige.show_bookings)
+        self.assertTrue(anzeige.show_invoices)
+        for invalid, regex in [
+            ({"2027-01-01": "19", "export_book": "vielleicht"}, "Not a boolean"),
+            ({"2027-01-01": "neunzehn"}, "invalid line 2027-01-01"),
+            ({"2027-01-01": "119"}, "between 0 and 100"),
+            ({"2027-01-01": "-1"}, "between 0 and 100"),
+            ({"01.01.2027": "19"}, "unknown setting '01.01.2027'"),
+            ({"percent": "19", "from": "2027-01-01"}, "replaced by one line per"),
+            ({"show_invoices": "on"}, "no tax rate"),
         ]:
-            settings = {"percent": "19", "from": "2027-01-01", **invalid}
-            with self.assertRaises(ValueError, msg=invalid):
-                Umsatzsteuer.from_config(self.config(**settings))
-        with self.assertRaisesRegex(ValueError, "percent"):
-            Umsatzsteuer.from_config(self.config(**{"from": "2027-01-01"}))
+            with self.assertRaisesRegex(ValueError, regex, msg=invalid):
+                Steuerregeln.from_config(self.config(**invalid))
 
-    def test_zahlungsarten(self):
+    def test_rate_history(self):
+        """each invoice and booking includes the tax at the rate of its date"""
+        regeln = Steuerregeln(
+            {
+                datetime(2028, 7, 1): Decimal(16),
+                self.UST_FROM: Decimal(19),
+                datetime(2029, 1, 1): Decimal(0),
+            }
+        )
+        self.assertEqual(regeln.title, "Ust (19%, 16%, 0%)")
+        for date, expected in [
+            (self.BEFORE, None),
+            (self.UST_FROM, Decimal("0.16")),
+            (datetime(2028, 6, 30, 23, 59, 59), Decimal("0.16")),
+            (datetime(2028, 7, 1), Decimal("0.14")),  # 1.00 * 16/116 = 0.1379...
+            (datetime(2029, 1, 1), Decimal("0.00")),
+            (datetime(2040, 1, 1), Decimal("0.00")),
+        ]:
+            self.assertEqual(regeln.included(Decimal("1.00"), date), expected, date)
+
+        Steuerregeln.setzen(regeln)
+        r = Rechnung(datum=datetime(2028, 7, 1))
+        r.add_position("Testartikel", Decimal("1.00"))
+        self.assertEqual(r.ust, Decimal("0.14"))
+        self.assertIn("davon Ust (16%): 0,14 EUR\n", r.to_string(show_ust=True))
+        self.assertNotIn("Ust", r.to_string())
+        r = Rechnung(datum=self.BEFORE)
+        r.add_position("Testartikel", Decimal("1.00"))
+        self.assertIsNone(r.ust)
+        self.assertIn("davon Ust (19%, 16%, 0%): -----\n", r.to_string(show_ust=True))
+        b = Buchung("FAUKarte", Decimal("1.00"), rechnung=1, datum=datetime(2028, 7, 1))
+        self.assertEqual(b.ust, Decimal("0.14"))
+        self.assertIsNone(Buchung("A", Decimal("1.00"), kommentar="Umbuchung").ust)
+
+    def test_rules_from_config(self):
+        """the rules are read from config.ini once, on first use"""
+        Steuerregeln.setzen(None)
+        with mock.patch(
+            "FabLabKasse.kassenbuch.scriptHelper.getConfig",
+            return_value=self.config(**{"2027-01-01": "7"}),
+        ) as get_config:
+            r = Rechnung.load_from_id(4, self.kasse.cur)
+            self.assertEqual(r.ust, Decimal("0.07"))
+            self.assertEqual(r.ust_title, "Ust (7%)")
+            self.assertEqual(Steuerregeln.aktuell().title, "Ust (7%)")
+        get_config.assert_called_once_with()
+
+    def test_zahlungsart(self):
         """test finding the payment method of invoices"""
-        result = zahlungsarten(self.kasse.cur, self.kasse.rechnungen)
         self.assertEqual(
-            result,
+            {r.id: r.zahlungsart for r in self.kasse.rechnungen},
             {
                 1: "bezahlt mit FAUKarte",
                 2: "bezahlt mit FAUKarte",
@@ -415,14 +470,35 @@ class UstTestCase(unittest.TestCase):
                 4: "bezahlt mit Handkasse",
             },
         )
+        # a single invoice, as for "client show" and "receipt"
+        cur = self.kasse.cur
+        for rid, expected in [
+            (3, f"gebucht auf Kunde {self.kunde_id}"),
+            (4, "bezahlt mit Handkasse"),
+        ]:
+            self.assertEqual(Rechnung.load_from_id(rid, cur).zahlungsart, expected)
+        kunde = Kunde.load_from_id(self.kunde_id, cur)
+        self.assertIn(
+            f"Zahlungsart: gebucht auf Kunde {self.kunde_id}", kunde.to_string(cur=cur)
+        )
+        # not loaded from the database: unknown, not shown
+        r = Rechnung(datum=self.UST_FROM)
+        r.add_position("Testartikel", Decimal("1.00"))
+        with self.assertRaisesRegex(ZahlungsartError, "not loaded from the database"):
+            r.zahlungsart
+        self.assertNotIn("Zahlungsart", r.to_string())
 
-    def test_zahlungsarten_errors(self):
+    def test_zahlungsart_errors(self):
         """an invoice without payment, with two payments or a wrong amount is an error"""
         cur = self.kasse.cur
 
-        def check(regex):
+        def check(regex, rid):
+            # loading works, the error is raised when the payment method is used
+            rechnungen = self.kasse.rechnungen
             with self.assertRaisesRegex(ZahlungsartError, regex):
-                zahlungsarten(cur, self.kasse.rechnungen)
+                [r.zahlungsart for r in rechnungen]
+            with self.assertRaisesRegex(ZahlungsartError, regex):
+                Rechnung.load_from_id(rid, cur).zahlungsart
             # show and export stop with an error message
             for action in [
                 lambda: self.export("invoices", self.ust_config()),
@@ -437,7 +513,7 @@ class UstTestCase(unittest.TestCase):
         r.add_position("Testartikel", Decimal("2.00"))
         r.store(cur)
         self.kasse.con.commit()
-        check(f"invoice {r.id} has no payment")
+        check(f"invoice {r.id} has no payment", r.id)
         self.kasse.buchen(
             [
                 Buchung("FAUKarte", Decimal(2), rechnung=r.id, datum=r.datum),
@@ -446,14 +522,14 @@ class UstTestCase(unittest.TestCase):
                 Buchung("Besucher", Decimal(-2), rechnung=r.id, datum=r.datum),
             ]
         )
-        check(f"invoice {r.id} has 2 payments")
+        check(f"invoice {r.id} has 2 payments", r.id)
         self.kasse.buchen(
             [
                 Buchung("FAUKarte", Decimal(1), rechnung=1, datum=r.datum),
                 Buchung("Besucher", Decimal(-1), rechnung=1, datum=r.datum),
             ]
         )
-        check("invoice 1: booking of 1(.00)? on FAUKarte does not match")
+        check("invoice 1: booking of 1(.00)? on FAUKarte does not match", 1)
 
     def test_export_invoices(self):
         """test the CSV export of invoices"""
@@ -510,7 +586,7 @@ class UstTestCase(unittest.TestCase):
 
     def test_invalid_config_exits(self):
         """the export stops with an error if the settings are invalid"""
-        cfg = self.config(percent="19", **{"from": "01.01.2027"})
+        cfg = self.config(**{"01.01.2027": "19"})
         with self.assertRaises(SystemExit):
             self.export("book", cfg)
 
@@ -519,9 +595,11 @@ class UstTestCase(unittest.TestCase):
         # the date must be in the past, regardless of when this test is run
         snapshot_time = datetime(2027, 2, 1)
 
-        def show(**settings):
+        def show(bookings=True, invoices=True):
             return self.kasse.to_string(
-                snapshot_time=snapshot_time, ust=self.ust(**settings)
+                snapshot_time=snapshot_time,
+                show_ust_bookings=bookings,
+                show_ust_invoices=invoices,
             )
 
         def positions(text):
@@ -544,9 +622,9 @@ class UstTestCase(unittest.TestCase):
             len([l for l in text.split("\n") if "----- Umbuchung" in l]), 2
         )
 
-        text = show(show_invoices="off")
+        text = show(invoices=False)
         self.assertNotIn("davon", text)
         self.assertIn("Ust (19%) BESCHREIBUNG", text)
-        text = show(show_bookings="off")
+        text = show(bookings=False)
         self.assertNotIn("Ust (19%) BESCHREIBUNG", text)
         self.assertIn("davon Ust (19%)", text)

@@ -45,7 +45,7 @@ import sys
 import os
 import random
 import doctest
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple, Union
 
 import locale
 
@@ -200,131 +200,190 @@ def exact_amount(value) -> Fraction:
     return value
 
 
-class Umsatzsteuer(object):
+UST_SECTION = "umsatzsteuer"
+UST_DISPLAY_SETTINGS = (
+    "export_invoices",
+    "export_book",
+    "show_invoices",
+    "show_bookings",
+)
+
+
+def _read_ust_section(cfg) -> Tuple[Dict[datetime, Decimal], Dict[str, bool]]:
     """
-    Settings for showing the tax (Umsatzsteuer) that is included in the prices.
+    read section [umsatzsteuer] of config.ini, see config.ini.example
 
-    Read from section [umsatzsteuer] of config.ini, see :meth:`from_config`.
+    :return: (rates, display settings); both empty if the section does not exist
+    :raise ValueError: if the settings are invalid
+    """
+    if not cfg.has_section(UST_SECTION):
+        return {}, {}
+    section = cfg[UST_SECTION]
+    rates: Dict[datetime, Decimal] = {}
+    display: Dict[str, bool] = {}
+    error = f"config.ini, section [{UST_SECTION}]"
+    for key in section:
+        if key in UST_DISPLAY_SETTINGS:
+            try:
+                display[key] = section.getboolean(key)
+            except ValueError as e:
+                raise ValueError(f"{error}: {e}")
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", key):
+            try:
+                rates[datetime.strptime(key, "%Y-%m-%d")] = Decimal(section[key])
+            except (ValueError, InvalidOperation):
+                raise ValueError(f"{error}: invalid line {key} = {section[key]}")
+        elif key in ("percent", "from"):
+            raise ValueError(
+                f"{error}: the settings 'percent' and 'from' were replaced by one line per "
+                "tax rate, e.g. '2027-01-01 = 19', see config.ini.example"
+            )
+        else:
+            raise ValueError(f"{error}: unknown setting '{key}'")
+    if not rates:
+        raise ValueError(f"{error}: no tax rate given, e.g. '2027-01-01 = 19'")
+    return rates, display
 
-    :param percent: tax rate in percent
-    :param from_date: first day at which the prices include the tax
-    :param export_invoices, export_book, show_invoices, show_bookings:
-        in which outputs the tax is shown
+
+class Steuerregeln(object):
+    """
+    The tax rates (Umsatzsteuer) included in the prices, depending on the date.
+
+    The rates are a rule of the bookkeeping, not a setting of an output: an invoice always
+    includes the same tax, whoever shows it. Invoices and bookings therefore look up the
+    rate for their date themselves (:attr:`Rechnung.ust`, :attr:`Buchung.ust`), from the
+    rules returned by :meth:`aktuell`, which are read once from config.ini.
+
+    :param rates: {first day: rate in percent}. A rate applies from 00:00 of its first day
+        until the next one. Before the first day, the prices include no tax (shown as
+        :data:`UST_NONE`). A rate of 0 means tax-free (shown as 0.00).
     """
 
-    def __init__(
-        self,
-        percent: Decimal,
-        from_date: datetime,
-        export_invoices: bool = True,
-        export_book: bool = True,
-        show_invoices: bool = True,
-        show_bookings: bool = True,
-    ):
-        if not 0 < percent < 100:
-            raise ValueError(f"percent must be between 0 and 100, not {percent}")
-        self.percent = Decimal(percent)
-        self.from_date = from_date
-        self.export_invoices = export_invoices
-        self.export_book = export_book
-        self.show_invoices = show_invoices
-        self.show_bookings = show_bookings
-        self.title = f"Ust ({self.percent}%)"
+    _aktuell: Optional["Steuerregeln"] = None
+
+    def __init__(self, rates: Dict[datetime, Decimal]):
+        self.rates: List[Tuple[datetime, Decimal]] = []
+        for start, percent in sorted(rates.items()):
+            if not isinstance(start, datetime):
+                raise TypeError(
+                    f"first day of a tax rate must be a datetime: {start!r}"
+                )
+            percent = Decimal(percent)
+            if not (percent.is_finite() and 0 <= percent < 100):
+                raise ValueError(
+                    f"tax rate from {start:%Y-%m-%d} must be between 0 and 100, "
+                    f"not {percent}"
+                )
+            self.rates.append((start, percent))
+        distinct: List[Decimal] = []
+        for _, percent in self.rates:
+            if percent not in distinct:
+                distinct.append(percent)
+        # column title, e.g. "Ust (19%)"
+        if distinct:
+            self.title = "Ust (" + ", ".join(f"{p}%" for p in distinct) + ")"
+        else:
+            self.title = "Ust"
 
     @classmethod
-    def from_config(cls, cfg) -> Optional["Umsatzsteuer"]:
+    def from_config(cls, cfg) -> "Steuerregeln":
         """
-        read settings from section [umsatzsteuer] of the configuration
+        read the rates from section [umsatzsteuer] of config.ini
 
-        :return: settings, or None if the section does not exist
+        Without the section, there are no rates: no line includes tax.
+
         :raise ValueError: if the settings are invalid
         """
-        if not cfg.has_section("umsatzsteuer"):
-            return None
-        section = cfg["umsatzsteuer"]
-        try:
-            return cls(
-                percent=Decimal(section["percent"]),
-                from_date=datetime.strptime(section["from"], "%Y-%m-%d"),
-                export_invoices=section.getboolean("export_invoices", True),
-                export_book=section.getboolean("export_book", True),
-                show_invoices=section.getboolean("show_invoices", True),
-                show_bookings=section.getboolean("show_bookings", True),
-            )
-        except KeyError as e:
-            raise ValueError(f"config.ini, section [umsatzsteuer]: {e} is missing")
-        except (ValueError, InvalidOperation) as e:
-            raise ValueError(f"config.ini, section [umsatzsteuer]: {e!r}")
+        rates, _ = _read_ust_section(cfg)
+        return cls(rates)
+
+    @classmethod
+    def aktuell(cls) -> "Steuerregeln":
+        """
+        the rules in effect: read from config.ini on first use, or set by :meth:`setzen`
+
+        :raise ValueError: if the settings in config.ini are invalid
+        """
+        if cls._aktuell is None:
+            cls._aktuell = cls.from_config(scriptHelper.getConfig())
+        return cls._aktuell
+
+    @classmethod
+    def setzen(cls, regeln: Optional["Steuerregeln"]) -> None:
+        """
+        set the rules in effect, e.g. after reading config.ini or in tests
+
+        :param regeln: rules, or None to read them from config.ini again on next use
+        """
+        cls._aktuell = regeln
+
+    def rate(self, date: datetime) -> Optional[Decimal]:
+        """
+        tax rate in percent at the given date, or None before the first rate
+
+        >>> regeln = Steuerregeln({datetime(2027, 1, 1): Decimal(19)})
+        >>> regeln.rate(datetime(2027, 1, 1)), regeln.rate(datetime(2026, 12, 31, 23, 59))
+        (Decimal('19'), None)
+        """
+        result = None
+        for start, percent in self.rates:
+            if date < start:
+                break
+            result = percent
+        return result
 
     def included(self, amount, date: datetime) -> Optional[Decimal]:
         """
-        tax included in amount, rounded to cents
+        tax included in amount at the given date, rounded to cents (see :func:`round_cents`)
 
         :param amount: Decimal, int or (exact) Fraction, see :func:`exact_amount`
         :raise UstError: if the amount is invalid or too large
 
-        :return: tax, or None if date is before from_date
+        :return: tax, or None before the first rate
 
-        >>> ust = Umsatzsteuer(Decimal(19), datetime(2027, 1, 1))
-        >>> ust.included(Decimal("1.00"), datetime(2027, 1, 1))
+        >>> regeln = Steuerregeln({datetime(2027, 1, 1): Decimal(19)})
+        >>> regeln.included(Decimal("1.00"), datetime(2027, 1, 1))
         Decimal('0.16')
-        >>> ust.included(Decimal("1.00"), datetime(2026, 12, 31))
+        >>> regeln.included(Decimal("1.00"), datetime(2026, 12, 31))
         """
-        if date < self.from_date:
+        percent = self.rate(date)
+        if percent is None:
             return None
-        percent = Fraction(self.percent)
+        percent = Fraction(percent)
         return round_cents(exact_amount(amount) * percent / (100 + percent))
 
 
-def zahlungsarten(cur, rechnungen) -> Dict[int, str]:
+class UstAnzeige(object):
     """
-    describe how each of the given invoices was paid, e.g. "bezahlt mit FAUKarte"
-    or "gebucht auf Kunde 123"
-
-    Every invoice must have exactly one payment that matches its total: either a booking
-    on an account other than "Besucher" (e.g. FAUKarte, Handkasse), or a booking on a
-    client account. This is how FabLabKasse stores payments.
-
-    :return: {invoice id: description}
-    :raise ZahlungsartError: if an invoice has no payment, more than one, or a booking
-        whose amount does not match the invoice total
+    In which outputs of kassenbuch.py the included tax is shown, from section
+    [umsatzsteuer] of config.ini. These settings only change the output, not the tax,
+    see :class:`Steuerregeln`.
     """
-    summen = {r.id: r.summe for r in rechnungen}
-    result: Dict[int, List[str]] = {r.id: [] for r in rechnungen}
-    cur.execute(
-        "SELECT rechnung, konto, betrag FROM buchung "
-        "WHERE rechnung IS NOT NULL AND konto != 'Besucher' ORDER BY id"
-    )
-    for rechnung, konto, betrag in cur.fetchall():
-        if rechnung not in result:
-            continue
-        if Decimal(betrag) != summen[rechnung]:
-            raise ZahlungsartError(
-                f"invoice {rechnung}: booking of {betrag} on {konto} "
-                f"does not match the invoice total {summen[rechnung]}"
-            )
-        result[rechnung].append(f"bezahlt mit {konto}")
-    cur.execute(
-        "SELECT rechnung, kunde, betrag FROM kundenbuchung "
-        "WHERE typeof(rechnung) = 'integer' ORDER BY id"
-    )
-    for rechnung, kunde, betrag in cur.fetchall():
-        # Rows with a different amount are ignored: older versions of
-        # "kassenbuch.py client payup/charge" wrongly stored comments as invoice number.
-        if rechnung in result and Decimal(betrag) == -summen[rechnung]:
-            result[rechnung].append(f"gebucht auf Kunde {kunde}")
-    for rechnung, texts in result.items():
-        if len(texts) != 1:
-            raise ZahlungsartError(
-                f"invoice {rechnung} has "
-                + (
-                    f"{len(texts)} payments ({', '.join(texts)})"
-                    if texts
-                    else "no payment"
-                )
-                + ", expected exactly one"
-            )
-    return {i: texts[0] for i, texts in result.items()}
+
+    def __init__(
+        self,
+        export_invoices: bool = False,
+        export_book: bool = False,
+        show_invoices: bool = False,
+        show_bookings: bool = False,
+    ):
+        self.export_invoices = export_invoices
+        self.export_book = export_book
+        self.show_invoices = show_invoices
+        self.show_bookings = show_bookings
+
+    @classmethod
+    def from_config(cls, cfg) -> "UstAnzeige":
+        """
+        Without section [umsatzsteuer], the tax is shown nowhere. With it, every setting
+        that is not given is on.
+
+        :raise ValueError: if the settings are invalid
+        """
+        rates, display = _read_ust_section(cfg)
+        if not rates:
+            return cls()
+        return cls(**{key: display.get(key, True) for key in UST_DISPLAY_SETTINGS})
 
 
 def load_tests(loader, tests, ignore):
@@ -338,10 +397,13 @@ class NoDataFound(Exception):
 
 
 class Rechnung(object):
-    __slots__ = ["id", "datum", "positionen"]
+    __slots__ = ["id", "datum", "positionen", "_zahlungsart"]
 
     def __init__(self, id=None, datum=None):
         self.id = id
+        # payment method, set by _load_zahlungsarten() when loaded from the database:
+        # a description, or the error found (raised when the payment method is used)
+        self._zahlungsart: Union[None, str, ZahlungsartError] = None
 
         if not datum:
             self.datum = datetime.now()
@@ -394,30 +456,137 @@ class Rechnung(object):
             raise UstError(f"invoice {self.id}: total {self.summe} was rounded")
         return exact
 
-    def ust_total(self, ust: Umsatzsteuer, fmt) -> str:
+    @property
+    def ust(self) -> Optional[Decimal]:
         """
-        text for the tax included in the invoice, calculated from its total
+        tax included in the invoice, at the rate of its date (see :class:`Steuerregeln`)
 
-        The tax is only shown for the whole invoice, not per position: rounding the tax
-        of each position would not add up to the tax of the invoice.
+        The tax is calculated from the total, not per position: the rounded tax of each
+        position would not add up to the tax of the invoice.
 
-        :param fmt: function that formats an amount (Decimal) as string
-        :return: formatted tax, or UST_NONE before the tax starts
+        :return: tax, or None if the invoice includes no tax (before the first rate)
         :raise UstError: see :meth:`summe_exact`
         """
-        total = ust.included(self.summe_exact(), self.datum)
+        return Steuerregeln.aktuell().included(self.summe_exact(), self.datum)
+
+    @property
+    def ust_title(self) -> str:
+        """e.g. "Ust (19%)": with the rate of this invoice, if it includes tax"""
+        rate = Steuerregeln.aktuell().rate(self.datum)
+        return Steuerregeln.aktuell().title if rate is None else f"Ust ({rate}%)"
+
+    def ust_text(self, fmt) -> str:
+        """
+        :attr:`ust` as text
+
+        :param fmt: function that formats an amount (Decimal) as string
+        :return: formatted tax, or UST_NONE if the invoice includes no tax
+        """
+        total = self.ust
         return UST_NONE if total is None else fmt(total)
 
-    def to_string(
-        self, ust: Optional[Umsatzsteuer] = None, zahlungsart: Optional[str] = None
-    ):
+    @property
+    def zahlungsart(self) -> str:
         """
-        :param ust: if given, show the included tax below the total, see :meth:`ust_total`
-        :param zahlungsart: if given, show how the invoice was paid, see :func:`zahlungsarten`
+        how the invoice was paid, e.g. "bezahlt mit FAUKarte" or "gebucht auf Kunde 123"
+
+        Every invoice must have exactly one payment that matches its total: either a
+        booking on an account other than "Besucher" (e.g. FAUKarte, Handkasse), or a
+        booking on a client account. This is how FabLabKasse stores payments.
+
+        :raise ZahlungsartError: if the invoice has no payment, more than one, or a
+            booking whose amount does not match the invoice total, or if the invoice was
+            not loaded from the database
+        """
+        if self._zahlungsart is None:
+            raise ZahlungsartError(
+                f"invoice {self.id}: payment method unknown, "
+                "the invoice was not loaded from the database"
+            )
+        if isinstance(self._zahlungsart, ZahlungsartError):
+            raise self._zahlungsart
+        return self._zahlungsart
+
+    @staticmethod
+    def _load_zahlungsarten(cur, rechnungen: List["Rechnung"]) -> None:
+        """
+        find the payment of each of the given invoices, see :attr:`zahlungsart`
+
+        Errors are not raised here, but stored and raised when :attr:`zahlungsart` is
+        used, so that invoices with inconsistent payments can still be loaded.
+        """
+        if not rechnungen:
+            return
+        rechnung_by_id = {r.id: r for r in rechnungen}
+        payments: Dict[int, List[str]] = {r.id: [] for r in rechnungen}
+        errors: Dict[int, ZahlungsartError] = {}
+        # a single invoice: only its rows. Many: all rows at once, which is faster than
+        # one query per invoice (kundenbuchung has no index on rechnung).
+        where, params = ("AND rechnung = ? ", (rechnungen[0].id,))
+        if len(rechnungen) > 1:
+            where, params = "", ()
+        cur.execute(
+            "SELECT rechnung, konto, betrag FROM buchung "
+            "WHERE rechnung IS NOT NULL AND konto != 'Besucher' "
+            + where
+            + "ORDER BY id",
+            params,
+        )
+        for rechnung, konto, betrag in cur.fetchall():
+            if rechnung not in payments:
+                continue
+            summe = rechnung_by_id[rechnung].summe
+            if Decimal(betrag) != summe:
+                errors.setdefault(
+                    rechnung,
+                    ZahlungsartError(
+                        f"invoice {rechnung}: booking of {betrag} on {konto} "
+                        f"does not match the invoice total {summe}"
+                    ),
+                )
+            payments[rechnung].append(f"bezahlt mit {konto}")
+        cur.execute(
+            "SELECT rechnung, kunde, betrag FROM kundenbuchung "
+            "WHERE typeof(rechnung) = 'integer' " + where + "ORDER BY id",
+            params,
+        )
+        for rechnung, kunde, betrag in cur.fetchall():
+            # Rows with a different amount are ignored: older versions of
+            # "kassenbuch.py client payup/charge" wrongly stored comments as invoice number.
+            if (
+                rechnung in payments
+                and Decimal(betrag) == -rechnung_by_id[rechnung].summe
+            ):
+                payments[rechnung].append(f"gebucht auf Kunde {kunde}")
+        for rechnung, texts in payments.items():
+            r = rechnung_by_id[rechnung]
+            if rechnung in errors:
+                r._zahlungsart = errors[rechnung]
+            elif len(texts) != 1:
+                r._zahlungsart = ZahlungsartError(
+                    f"invoice {rechnung} has "
+                    + (
+                        f"{len(texts)} payments ({', '.join(texts)})"
+                        if texts
+                        else "no payment"
+                    )
+                    + ", expected exactly one"
+                )
+            else:
+                r._zahlungsart = texts[0]
+
+    def to_string(self, show_ust: bool = False):
+        """
+        :param show_ust: show the included tax below the total, see :attr:`ust`
+
+        The payment method is shown for invoices loaded from the database.
+
+        :raise ZahlungsartError: see :attr:`zahlungsart`
+        :raise UstError: see :attr:`ust`
         """
         s = f"Rechnungsnr.: {self.id}\nDatum: {self.datum:%Y-%m-%d %H:%M}\n"
-        if zahlungsart:
-            s += f"Zahlungsart: {zahlungsart}\n"
+        if self._zahlungsart is not None:
+            s += f"Zahlungsart: {self.zahlungsart}\n"
 
         for p in self.positionen:
             s += "    {anzahl:>7.2f} {einheit:<8} {artikel:<45} {einzelpreis:>8.3f} EUR {gesamtpreis:>8.2f} EUR\n".format(
@@ -425,10 +594,9 @@ class Rechnung(object):
             )
 
         s += "Summe: " + moneyfmt(self.summe) + " EUR\n"
-        if ust:
-            total = self.ust_total(ust, lambda x: moneyfmt(x) + " EUR")
-            s += f"davon {ust.title}: {total}\n"
-
+        if show_ust:
+            total = self.ust_text(lambda x: moneyfmt(x) + " EUR")
+            s += f"davon {self.ust_title}: {total}\n"
         return s
 
     def _load_positionen(self, cur):
@@ -452,20 +620,26 @@ class Rechnung(object):
         self.positionen.sort(key=lambda p: p["id"])
 
     @classmethod
-    def load_from_id(cls, id, cur):
+    def load_from_id(cls, id, cur, load_zahlungsart=True):
+        """
+        :param load_zahlungsart: find the payment method (see :attr:`zahlungsart`); False
+            if the caller does this for many invoices at once (see :meth:`Kasse.get_rechnungen`)
+        """
         cur.execute("SELECT id, datum FROM rechnung WHERE id = ?", (id,))
         row = cur.fetchone()
 
         if row is None:
             raise NoDataFound()
 
-        return cls.load_from_row(row, cur)
+        return cls.load_from_row(row, cur, load_zahlungsart)
 
     @classmethod
-    def load_from_row(cls, row, cur):
+    def load_from_row(cls, row, cur, load_zahlungsart=True):
         datum = str2date(row[1])
         b = cls(id=row[0], datum=datum)
         b._load_positionen(cur)
+        if load_zahlungsart:
+            cls._load_zahlungsarten(cur, [b])
         return b
 
     def store(self, cur):
@@ -639,19 +813,20 @@ class Buchung(object):
             s = "KEINE BESCHREIBUNG"
         return s
 
-    def ust(self, ust: Umsatzsteuer) -> Optional[Decimal]:
+    @property
+    def ust(self) -> Optional[Decimal]:
         """
-        tax included in the amount, see :meth:`Umsatzsteuer.included`
+        tax included in the amount, at the rate of its date (see :class:`Steuerregeln`)
 
         None for bookings without an invoice (e.g. transfers), these are not sales.
         """
         if not self.rechnung:
             return None
-        return ust.included(self.betrag, self.datum)
+        return Steuerregeln.aktuell().included(self.betrag, self.datum)
 
-    def to_string(self, ust: Optional[Umsatzsteuer] = None):
+    def to_string(self, show_ust: bool = False):
         """
-        :param ust: if given, add a column with the included tax, see :meth:`ust`
+        :param show_ust: add a column with the included tax, see :attr:`ust`
         """
         formatstr = ""
 
@@ -663,8 +838,8 @@ class Buchung(object):
             formatstr = "{datum:%Y-%m-%d %H:%M} {konto:<13}            {betrag:>7.2f}         {beschreibung}"
 
         beschreibung = self.beschreibung
-        if ust:
-            amount = self.ust(ust)
+        if show_ust:
+            amount = self.ust
             ust_str = UST_NONE if amount is None else f"{abs(amount):.2f}"
             beschreibung = f"{ust_str:>11} {beschreibung}"
 
@@ -680,9 +855,10 @@ class Buchung(object):
     )
 
     @staticmethod
-    def header_ust(ust: Umsatzsteuer) -> str:
-        """column titles for to_string() with a tax column"""
-        return Buchung.header.replace("BESCHREIBUNG", f"{ust.title} BESCHREIBUNG")
+    def header_ust() -> str:
+        """column titles for to_string(show_ust=True)"""
+        title = Steuerregeln.aktuell().title
+        return Buchung.header.replace("BESCHREIBUNG", f"{title} BESCHREIBUNG")
 
     def __repr__(self):
         s = "<%s(id=%s, datum=%s, konto=%s, rechnung=%s, betrag=%s, kommentar=%s)>" % (
@@ -880,7 +1056,10 @@ class Kasse(object):
         )
         self.cur.execute(query)
         for row in self.cur.fetchall():
-            rechnungen.append(Rechnung.load_from_id(row[0], self.cur))
+            rechnungen.append(
+                Rechnung.load_from_id(row[0], self.cur, load_zahlungsart=False)
+            )
+        Rechnung._load_zahlungsarten(self.cur, rechnungen)
 
         return rechnungen
 
@@ -925,7 +1104,8 @@ class Kasse(object):
         until_date=None,
         snapshot_time=None,
         show_receipts=True,
-        ust: Optional[Umsatzsteuer] = None,
+        show_ust_bookings=False,
+        show_ust_invoices=False,
     ):
         # TODO saldo vorher und nachher mit ausgeben
         """
@@ -938,9 +1118,8 @@ class Kasse(object):
                               :meth:`summary_to_string`. It will be used if `until_date` is not set.
         :type snapshot_time: datetime.datetime | None
         :param boolean show_receipts: output receipts
-        :param ust: if given, show the included tax, depending on
-                    ust.show_invoices and ust.show_bookings
-        :type ust: Umsatzsteuer | None
+        :param boolean show_ust_bookings: show the tax included in each booking
+        :param boolean show_ust_invoices: show the tax included in each invoice (receipt)
         """
 
         s = ""
@@ -959,19 +1138,16 @@ class Kasse(object):
         if from_date:
             s += self.summary_to_string(from_date) + "\n\n\n"
         s += "Buchungen:\n"
-        ust_bookings = ust if ust and ust.show_bookings else None
-        ust_invoices = ust if ust and ust.show_invoices else None
-        s += Buchung.header_ust(ust_bookings) if ust_bookings else Buchung.header
+        s += Buchung.header_ust() if show_ust_bookings else Buchung.header
         buchungen = self.get_buchungen(from_date, filter_until_date)
         for b in buchungen:
-            s += b.to_string(ust=ust_bookings) + "\n"
+            s += b.to_string(show_ust=show_ust_bookings) + "\n"
 
         if show_receipts:
             rechnungen = self.get_rechnungen(from_date, filter_until_date)
             s += "\n\nRechnungen:\n"
-            zahlungsart = zahlungsarten(self.cur, rechnungen)
             for r in rechnungen:
-                s += r.to_string(ust=ust_invoices, zahlungsart=zahlungsart[r.id]) + "\n"
+                s += r.to_string(show_ust=show_ust_invoices) + "\n"
 
         konto_saldi = {}
         for b in buchungen:
@@ -1214,10 +1390,7 @@ class Kunde(object):
                     for b in self.buchungen
                     if isinstance(b.rechnung, int)
                 ]
-                zahlungsart = zahlungsarten(cur, rechnungen)
-                details += "\n\n".join(
-                    r.to_string(zahlungsart=zahlungsart[r.id]) for r in rechnungen
-                )
+                details += "\n\n".join(r.to_string() for r in rechnungen)
             return summary + "\n\n" + details
 
     def __repr__(self):
@@ -1747,7 +1920,7 @@ def parse_args(argv=sys.argv[1:]):
     return args
 
 
-def show_or_export(args, k: "Kasse", ust: Optional[Umsatzsteuer], startup_time) -> None:
+def show_or_export(args, k: "Kasse", anzeige: UstAnzeige, startup_time) -> None:
     """
     the actions "show" and "export" of main()
 
@@ -1760,18 +1933,20 @@ def show_or_export(args, k: "Kasse", ust: Optional[Umsatzsteuer], startup_time) 
                 until_date=args.until_date,
                 snapshot_time=startup_time,
                 show_receipts=not args.hide_receipts,
-                ust=ust,
+                show_ust_bookings=anzeige.show_bookings,
+                show_ust_invoices=anzeige.show_invoices,
             )
         )
         return
-    ust_book = ust if ust and ust.export_book else None
-    ust_invoices = ust if ust and ust.export_invoices else None
+    ust_book = anzeige.export_book
+    ust_invoices = anzeige.export_invoices
+    ust_title = Steuerregeln.aktuell().title
 
     def currency(amount: Decimal) -> str:
         return locale.currency(amount, symbol=False)
 
     def book_ust_column(b: Buchung) -> str:
-        amount = b.ust(ust_book)
+        amount = b.ust
         return UST_NONE if amount is None else currency(amount)
 
     if args.what == "book":
@@ -1780,7 +1955,7 @@ def show_or_export(args, k: "Kasse", ust: Optional[Umsatzsteuer], startup_time) 
         # Header
         writer.writerow(
             ["DATUM", "KONTO", "BETRAG", "RECH.NR.", "KOMMENTAR"]
-            + ([ust_book.title] if ust_book else [])
+            + ([ust_title] if ust_book else [])
         )
         # Content
         for b in k.buchungen:
@@ -1809,12 +1984,10 @@ def show_or_export(args, k: "Kasse", ust: Optional[Umsatzsteuer], startup_time) 
                 "PRODUKT NR.",
                 "ZAHLUNGSART",
             ]
-            + ([ust_invoices.title] if ust_invoices else [])
+            + ([ust_title] if ust_invoices else [])
         )
         # Content
-        rechnungen = k.rechnungen
-        zahlungsart = zahlungsarten(k.cur, rechnungen)
-        for r in rechnungen:
+        for r in k.rechnungen:
             for p in r.positionen:
                 writer.writerow(
                     [
@@ -1826,7 +1999,7 @@ def show_or_export(args, k: "Kasse", ust: Optional[Umsatzsteuer], startup_time) 
                         locale.currency(p["einzelpreis"], symbol=False),
                         locale.currency(r.summe_position(p), symbol=False),
                         p["produkt_ref"],
-                        zahlungsart[r.id],
+                        r.zahlungsart,
                     ]
                     # the tax is only shown for the whole invoice, in the line below
                     + ([""] if ust_invoices else [])
@@ -1843,8 +2016,8 @@ def show_or_export(args, k: "Kasse", ust: Optional[Umsatzsteuer], startup_time) 
                         "",
                         currency(r.summe),
                         "",
-                        zahlungsart[r.id],
-                        r.ust_total(ust_invoices, currency),
+                        r.zahlungsart,
+                        r.ust_text(currency),
                     ]
                 )
             writer.writerow([])
@@ -1886,17 +2059,21 @@ def main():
     if "comment" in args:
         args.comment = " ".join(args.comment)
 
-    def get_ust() -> Optional[Umsatzsteuer]:
-        """settings for the tax, exit with an error message if they are invalid"""
+    def ust_anzeige() -> UstAnzeige:
+        """
+        read the tax rules and where to show the tax from config.ini, exit with an error
+        message if they are invalid
+        """
         try:
-            return Umsatzsteuer.from_config(cfg)
+            Steuerregeln.setzen(Steuerregeln.from_config(cfg))
+            return UstAnzeige.from_config(cfg)
         except ValueError as e:
             print(f"[!] {e}", file=sys.stderr)
             sys.exit(1)
 
     if args.action in ("show", "export"):
         try:
-            show_or_export(args, k, get_ust(), startup_time)
+            show_or_export(args, k, ust_anzeige(), startup_time)
         except KassenbuchDataError as e:
             print(f"[!] error in the data: {e}", file=sys.stderr)
             sys.exit(1)
