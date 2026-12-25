@@ -76,5 +76,25 @@ device_name=MagnaCarta
 device_port=/home/vagrant/FabLabKasse/FabLabKasse/faucardPayment/magpos/emulator/fake-serial-dev
 log_file=magposlog_development.sqlite3
 
-
-
+; Show the tax (Umsatzsteuer) included in the prices in "kassenbuch.py show" and
+; "kassenbuch.py export". Without this section, no tax is shown.
+;[umsatzsteuer]
+; tax rates: one line per change, first day (YYYY-MM-DD) = rate in percent. A rate applies
+; from 00:00 of its first day until the next line. Lines before the first day show "-----";
+; a rate of 0 means tax-free. Every invoice and booking includes the tax at the rate of its
+; own date, so add a line for a new rate instead of changing the existing ones.
+;2027-01-01 = 19
+;
+; The tax is calculated and shown per invoice, not per position: "davon Ust" below the total,
+; and an extra line "Summe" per invoice in the CSV export of invoices.
+; in which outputs the tax is shown (on/off, default: on)
+;export_invoices = on
+;export_book = on
+;show_invoices = on
+;show_bookings = on
+;
+; optional texts for invoices before the first tax rate (one line each, without them: "-----")
+; instead of the line "davon Ust (19%): -----" under the total, in the mail text and "show":
+;text_no_tax_before_first_date = Keine USt, weil vor Stichtag 1.1.2027
+; instead of "-----" in the line "Summe" of the CSV export of invoices:
+;export_text_no_tax_before_first_date = keine USt, vor Stichtag
