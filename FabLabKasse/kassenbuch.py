@@ -207,20 +207,47 @@ UST_DISPLAY_SETTINGS = (
     "show_invoices",
     "show_bookings",
 )
+# texts shown instead of the tax for invoices before the first rate
+UST_TEXT_SETTINGS = (
+    # mail text and "show": replaces the whole line "davon Ust (19%): -----"
+    "text_no_tax_before_first_date",
+    # CSV export of invoices: replaces "-----" in the line "Summe"
+    "export_text_no_tax_before_first_date",
+)
 
 
-def _read_ust_section(cfg) -> Tuple[Dict[datetime, Decimal], Dict[str, bool]]:
+def _read_ust_text(section, key: str, error: str) -> str:
+    """
+    read a text setting: one line, not empty, one pair of surrounding quotes is removed
+
+    >>> _read_ust_text({"t": '"Keine USt"'}, "t", "config.ini")
+    'Keine USt'
+    """
+    value = section[key].strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    if not value:
+        raise ValueError(f"{error}: '{key}' must not be empty")
+    if "\n" in value:
+        raise ValueError(f"{error}: '{key}' must be a single line")
+    return value
+
+
+def _read_ust_section(
+    cfg,
+) -> Tuple[Dict[datetime, Decimal], Dict[str, bool], Dict[str, str]]:
     """
     read section [umsatzsteuer] of config.ini, see config.ini.example
 
-    :return: (rates, display settings); both empty if the section does not exist
+    :return: (rates, display settings, texts); all empty if the section does not exist
     :raise ValueError: if the settings are invalid
     """
     if not cfg.has_section(UST_SECTION):
-        return {}, {}
+        return {}, {}, {}
     section = cfg[UST_SECTION]
     rates: Dict[datetime, Decimal] = {}
     display: Dict[str, bool] = {}
+    texts: Dict[str, str] = {}
     error = f"config.ini, section [{UST_SECTION}]"
     for key in section:
         if key in UST_DISPLAY_SETTINGS:
@@ -228,6 +255,8 @@ def _read_ust_section(cfg) -> Tuple[Dict[datetime, Decimal], Dict[str, bool]]:
                 display[key] = section.getboolean(key)
             except ValueError as e:
                 raise ValueError(f"{error}: {e}")
+        elif key in UST_TEXT_SETTINGS:
+            texts[key] = _read_ust_text(section, key, error)
         elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", key):
             try:
                 rates[datetime.strptime(key, "%Y-%m-%d")] = Decimal(section[key])
@@ -242,7 +271,7 @@ def _read_ust_section(cfg) -> Tuple[Dict[datetime, Decimal], Dict[str, bool]]:
             raise ValueError(f"{error}: unknown setting '{key}'")
     if not rates:
         raise ValueError(f"{error}: no tax rate given, e.g. '2027-01-01 = 19'")
-    return rates, display
+    return rates, display, texts
 
 
 class Steuerregeln(object):
@@ -257,11 +286,22 @@ class Steuerregeln(object):
     :param rates: {first day: rate in percent}. A rate applies from 00:00 of its first day
         until the next one. Before the first day, the prices include no tax (shown as
         :data:`UST_NONE`). A rate of 0 means tax-free (shown as 0.00).
+    :param text_no_tax_before_first_date: shown under the total of an invoice before the
+        first rate, instead of the line "davon Ust (19%): -----"; None: that line
+    :param export_text_no_tax_before_first_date: shown in the CSV export of invoices for an
+        invoice before the first rate, instead of :data:`UST_NONE`; None: UST_NONE
     """
 
     _aktuell: Optional["Steuerregeln"] = None
 
-    def __init__(self, rates: Dict[datetime, Decimal]):
+    def __init__(
+        self,
+        rates: Dict[datetime, Decimal],
+        text_no_tax_before_first_date: Optional[str] = None,
+        export_text_no_tax_before_first_date: Optional[str] = None,
+    ):
+        self.text_no_tax_before_first_date = text_no_tax_before_first_date
+        self.export_text_no_tax_before_first_date = export_text_no_tax_before_first_date
         self.rates: List[Tuple[datetime, Decimal]] = []
         for start, percent in sorted(rates.items()):
             if not isinstance(start, datetime):
@@ -294,8 +334,8 @@ class Steuerregeln(object):
 
         :raise ValueError: if the settings are invalid
         """
-        rates, _ = _read_ust_section(cfg)
-        return cls(rates)
+        rates, _, texts = _read_ust_section(cfg)
+        return cls(rates, **texts)
 
     @classmethod
     def aktuell(cls) -> "Steuerregeln":
@@ -380,7 +420,7 @@ class UstAnzeige(object):
 
         :raise ValueError: if the settings are invalid
         """
-        rates, display = _read_ust_section(cfg)
+        rates, display, _ = _read_ust_section(cfg)
         if not rates:
             return cls()
         return cls(**{key: display.get(key, True) for key in UST_DISPLAY_SETTINGS})
@@ -475,15 +515,18 @@ class Rechnung(object):
         rate = Steuerregeln.aktuell().rate(self.datum)
         return Steuerregeln.aktuell().title if rate is None else f"Ust ({rate}%)"
 
-    def ust_text(self, fmt) -> str:
+    def ust_text(self, fmt, no_tax_text: Optional[str] = None) -> str:
         """
         :attr:`ust` as text
 
         :param fmt: function that formats an amount (Decimal) as string
-        :return: formatted tax, or UST_NONE if the invoice includes no tax
+        :param no_tax_text: text if the invoice includes no tax; None: UST_NONE
+        :return: formatted tax, or no_tax_text if the invoice includes no tax
         """
         total = self.ust
-        return UST_NONE if total is None else fmt(total)
+        if total is None:
+            return UST_NONE if no_tax_text is None else no_tax_text
+        return fmt(total)
 
     @property
     def zahlungsart(self) -> str:
@@ -595,8 +638,12 @@ class Rechnung(object):
 
         s += "Summe: " + moneyfmt(self.summe) + " EUR\n"
         if show_ust:
-            total = self.ust_text(lambda x: moneyfmt(x) + " EUR")
-            s += f"davon {self.ust_title}: {total}\n"
+            no_tax_text = Steuerregeln.aktuell().text_no_tax_before_first_date
+            if self.ust is None and no_tax_text is not None:
+                s += no_tax_text + "\n"
+            else:
+                total = self.ust_text(lambda x: moneyfmt(x) + " EUR")
+                s += f"davon {self.ust_title}: {total}\n"
         return s
 
     def _load_positionen(self, cur):
@@ -1941,6 +1988,7 @@ def show_or_export(args, k: "Kasse", anzeige: UstAnzeige, startup_time) -> None:
     ust_book = anzeige.export_book
     ust_invoices = anzeige.export_invoices
     ust_title = Steuerregeln.aktuell().title
+    export_no_tax_text = Steuerregeln.aktuell().export_text_no_tax_before_first_date
 
     def currency(amount: Decimal) -> str:
         return locale.currency(amount, symbol=False)
@@ -2017,7 +2065,7 @@ def show_or_export(args, k: "Kasse", anzeige: UstAnzeige, startup_time) -> None:
                         currency(r.summe),
                         "",
                         r.zahlungsart,
-                        r.ust_text(currency),
+                        r.ust_text(currency, export_no_tax_text),
                     ]
                 )
             writer.writerow([])

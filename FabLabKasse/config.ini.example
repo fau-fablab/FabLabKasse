@@ -92,3 +92,9 @@ log_file=magposlog_development.sqlite3
 ;export_book = on
 ;show_invoices = on
 ;show_bookings = on
+;
+; optional texts for invoices before the first tax rate (one line each, without them: "-----")
+; instead of the line "davon Ust (19%): -----" under the total, in the mail text and "show":
+;text_no_tax_before_first_date = Keine USt, weil vor Stichtag 1.1.2027
+; instead of "-----" in the line "Summe" of the CSV export of invoices:
+;export_text_no_tax_before_first_date = keine USt, vor Stichtag

@@ -408,9 +408,123 @@ class UstTestCase(unittest.TestCase):
             ({"01.01.2027": "19"}, "unknown setting '01.01.2027'"),
             ({"percent": "19", "from": "2027-01-01"}, "replaced by one line per"),
             ({"show_invoices": "on"}, "no tax rate"),
+            (
+                {"2027-01-01": "19", "text_no_tax_before_first_date": ""},
+                "'text_no_tax_before_first_date' must not be empty",
+            ),
+            (
+                {"2027-01-01": "19", "export_text_no_tax_before_first_date": '" "'},
+                "'export_text_no_tax_before_first_date' must not be empty",
+            ),
+            (
+                {"2027-01-01": "19", "text_no_tax_before_first_date": "a\nb"},
+                "must be a single line",
+            ),
         ]:
             with self.assertRaisesRegex(ValueError, regex, msg=invalid):
                 Steuerregeln.from_config(self.config(**invalid))
+
+    def test_config_texts(self):
+        """test reading the texts for invoices before the first rate"""
+        regeln = Steuerregeln.from_config(self.ust_config())
+        self.assertIsNone(regeln.text_no_tax_before_first_date)
+        self.assertIsNone(regeln.export_text_no_tax_before_first_date)
+        for value in [
+            "Keine USt, weil vor Stichtag 1.1.2027",
+            '"Keine USt, weil vor Stichtag 1.1.2027"',
+            "'Keine USt, weil vor Stichtag 1.1.2027'",
+            ' " Keine USt, weil vor Stichtag 1.1.2027 " ',
+        ]:
+            regeln = Steuerregeln.from_config(
+                self.ust_config(
+                    text_no_tax_before_first_date=value,
+                    export_text_no_tax_before_first_date=value,
+                )
+            )
+            self.assertEqual(
+                regeln.text_no_tax_before_first_date,
+                "Keine USt, weil vor Stichtag 1.1.2027",
+                msg=value,
+            )
+            self.assertEqual(
+                regeln.export_text_no_tax_before_first_date,
+                "Keine USt, weil vor Stichtag 1.1.2027",
+                msg=value,
+            )
+        # quotes inside the text are kept
+        regeln = Steuerregeln.from_config(
+            self.ust_config(text_no_tax_before_first_date='Keine "USt"')
+        )
+        self.assertEqual(regeln.text_no_tax_before_first_date, 'Keine "USt"')
+
+    def test_texts_no_tax(self):
+        """the configured texts replace "-----" only for invoices before the first rate"""
+        snapshot_time = datetime(2027, 2, 1)
+        text = "Keine USt, weil vor Stichtag 1.1.2027"
+        csv_text = "keine USt, vor Stichtag"
+
+        def show():
+            return self.kasse.to_string(
+                snapshot_time=snapshot_time,
+                show_ust_bookings=True,
+                show_ust_invoices=True,
+            )
+
+        default_show = show()
+        default_csv = self.export("invoices", self.ust_config())
+        default_book = self.export("book", self.ust_config())
+
+        # mail text: exactly the line "davon Ust (19%): -----" is replaced
+        Steuerregeln.setzen(
+            Steuerregeln(
+                {self.UST_FROM: Decimal(19)}, text_no_tax_before_first_date=text
+            )
+        )
+        self.assertEqual(
+            show(), default_show.replace("davon Ust (19%): -----\n", text + "\n")
+        )
+        self.assertEqual(default_show.count("davon Ust (19%): -----\n"), 1)
+        # bookings still show "-----"
+        self.assertEqual(
+            len([l for l in show().split("\n") if "----- Rechnung: 1" in l]), 2
+        )
+        # the CSV has its own setting
+        self.assertEqual(
+            self.export(
+                "invoices", self.ust_config(text_no_tax_before_first_date=text)
+            ),
+            default_csv,
+        )
+
+        # CSV: only "-----" in the line "Summe" of invoice 1 is replaced
+        rows = self.export(
+            "invoices",
+            self.ust_config(export_text_no_tax_before_first_date=csv_text),
+        )
+        expected = [list(row) for row in default_csv]
+        for row in expected:
+            if row[0] == "1" and row[2] == "Summe":
+                self.assertEqual(row[-1], "-----")
+                row[-1] = csv_text
+        self.assertEqual(rows, expected)
+        self.assertEqual(
+            self.export(
+                "book",
+                self.ust_config(
+                    text_no_tax_before_first_date=text,
+                    export_text_no_tax_before_first_date=csv_text,
+                ),
+            ),
+            default_book,
+        )
+        # the mail text has its own setting
+        Steuerregeln.setzen(
+            Steuerregeln(
+                {self.UST_FROM: Decimal(19)},
+                export_text_no_tax_before_first_date=csv_text,
+            )
+        )
+        self.assertEqual(show(), default_show)
 
     def test_rate_history(self):
         """each invoice and booking includes the tax at the rate of its date"""
