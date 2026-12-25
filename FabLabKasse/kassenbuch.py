@@ -233,93 +233,276 @@ def _read_ust_text(section, key: str, error: str) -> str:
     return value
 
 
+UST_RATES_SETTING = "steuersaetze"
+
+
+class Steuersatz(object):
+    """
+    one tax rate of a block in the setting "steuersaetze", see :class:`Steuerregeln`
+
+    :param rate: rate as a fraction, e.g. 0.19 for 19 %; 0 means the price includes no tax
+    :param text: shown under the total of an invoice: followed by the amount, e.g.
+        "davon Ust (19%): 0,80 EUR"; alone if the rate is 0, e.g.
+        "Nicht steuerbarer Innenumsatz"
+    """
+
+    def __init__(self, rate, text: str):
+        rate = Decimal(rate)
+        if not (rate.is_finite() and 0 <= rate < 1):
+            raise ValueError(
+                f"tax rate must be at least 0 and less than 1, e.g. 0.19 for 19 %, "
+                f"not {rate}"
+                + (f" (did you mean {rate / 100}?)" if 1 <= rate < 100 else "")
+            )
+        if not text:
+            raise ValueError("the text of a tax rate must not be empty")
+        self.rate = rate
+        self.text = text
+
+    @property
+    def percent(self) -> str:
+        """the rate in percent, e.g. "8.4" for 0.084
+
+        >>> Steuersatz(Decimal("0.084"), "x").percent, Steuersatz(Decimal("0.20"), "x").percent
+        ('8.4', '20')
+        """
+        return f"{(self.rate * 100).normalize():f}"
+
+    def __repr__(self):
+        return f"Steuersatz({self.rate}, {self.text!r})"
+
+
+class Steuerblock(object):
+    """
+    the tax rates from a date on: one block of the setting "steuersaetze"
+
+    :param start: first day; the block applies from 00:00 of that day until the next block
+    :param standard: rate for accounts without one of the tags of this block, and for
+        payments that do not come from a client account (FAUKarte, cash, ...)
+    :param tags: [(tag, rate)]: rate for client accounts whose comment contains
+        "#tag#". If an account has several of these tags, the one listed last wins.
+    """
+
+    def __init__(
+        self,
+        start: datetime,
+        standard: Steuersatz,
+        tags: Optional[List[Tuple[str, Steuersatz]]] = None,
+    ):
+        if not isinstance(start, datetime):
+            raise TypeError(f"first day of a tax rate must be a datetime: {start!r}")
+        self.start = start
+        self.standard = standard
+        self.tags: List[Tuple[str, Steuersatz]] = list(tags or [])
+        seen = set()
+        for tag, _ in self.tags:
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", tag):
+                raise ValueError(
+                    f"tag '{tag}' may only contain letters, digits, '_', '.' and '-'"
+                )
+            if tag.casefold() in seen:
+                raise ValueError(f"tag '{tag}' is listed twice from {start:%Y-%m-%d}")
+            seen.add(tag.casefold())
+
+    def satz(self, kommentar: Optional[str] = None) -> Steuersatz:
+        """
+        rate for an account with the given comment
+
+        :param kommentar: comment of the client account that paid, None if not paid
+            from a client account. Tags are written "#tag#" and compared ignoring case.
+        """
+        result = self.standard
+        if kommentar:
+            kommentar = kommentar.casefold()
+            for tag, satz in self.tags:
+                if f"#{tag.casefold()}#" in kommentar:
+                    result = satz
+        return result
+
+    def __repr__(self):
+        return f"Steuerblock({self.start:%Y-%m-%d}, {self.standard!r}, {self.tags!r})"
+
+
+def _parse_steuersaetze(value: str, error: str) -> List[Steuerblock]:
+    """
+    parse the setting "steuersaetze", see config.ini.example
+
+    One "key: value" per line: each block starts with "gueltig_ab", then "steuersatz"
+    and "text" for accounts without tag, then any number of "tag", "steuersatz", "text".
+
+    >>> _parse_steuersaetze('''
+    ... gueltig_ab: 2027-01-01
+    ... steuersatz: 0.19
+    ... text: davon Ust (19%)
+    ... tag: intern
+    ... steuersatz: 0
+    ... text: Nicht steuerbarer Innenumsatz''', "config.ini")
+    [Steuerblock(2027-01-01, Steuersatz(0.19, 'davon Ust (19%)'), [('intern', Steuersatz(0, 'Nicht steuerbarer Innenumsatz'))])]
+    """
+    error = f"{error}, setting '{UST_RATES_SETTING}'"
+    blocks: List[Steuerblock] = []
+    # the block being read: start, standard rate, [(tag, rate)]
+    start: Optional[datetime] = None
+    entries: List[Tuple[Optional[str], Steuersatz]] = []
+    # the entry being read
+    tag: Optional[str] = None
+    rate: Optional[Decimal] = None
+    expected = "gueltig_ab"
+
+    def finish_block(line_error: str):
+        if start is None:
+            return
+        if expected != "tag":
+            raise ValueError(
+                f"{line_error}: the block from {start:%Y-%m-%d} ends before '{expected}'"
+            )
+        try:
+            block = Steuerblock(start, entries[0][1], entries[1:])
+        except ValueError as e:
+            raise ValueError(f"{line_error}: {e}")
+        if blocks and block.start <= blocks[-1].start:
+            raise ValueError(
+                f"{line_error}: the block from {block.start:%Y-%m-%d} must come after "
+                f"the block from {blocks[-1].start:%Y-%m-%d}, add new blocks at the end"
+            )
+        blocks.append(block)
+
+    for number, line in enumerate(value.splitlines(), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        line_error = f"{error}, line {number} '{line}'"
+        key, colon, item = line.partition(":")
+        key, item = key.strip(), item.strip()
+        if not colon or key not in ("gueltig_ab", "steuersatz", "text", "tag"):
+            raise ValueError(
+                f"{line_error}: expected 'gueltig_ab:', 'steuersatz:', 'text:' or 'tag:'"
+            )
+        if key == "gueltig_ab" and expected == "tag":
+            finish_block(line_error)
+            expected = "gueltig_ab"
+        allowed = {"tag": ("tag", "gueltig_ab")}.get(expected, (expected,))
+        if key not in allowed:
+            raise ValueError(
+                f"{line_error}: expected " + " or ".join(f"'{k}:'" for k in allowed)
+            )
+        if key == "gueltig_ab":
+            try:
+                start = datetime.strptime(item, "%Y-%m-%d")
+            except ValueError:
+                raise ValueError(f"{line_error}: date must be YYYY-MM-DD")
+            entries = []
+            tag = None
+            expected = "steuersatz"
+        elif key == "tag":
+            tag = item
+            expected = "steuersatz"
+        elif key == "steuersatz":
+            try:
+                rate = Decimal(item)
+            except InvalidOperation:
+                raise ValueError(
+                    f"{line_error}: not a number"
+                    + (", use a dot, e.g. 0.19" if "," in item else "")
+                )
+            expected = "text"
+        else:
+            if len(item) >= 2 and item[0] == item[-1] and item[0] in "\"'":
+                item = item[1:-1].strip()
+            try:
+                entries.append((tag, Steuersatz(rate, item)))
+            except ValueError as e:
+                raise ValueError(f"{line_error}: {e}")
+            tag = None
+            expected = "tag"
+    finish_block(f"{error}, end")
+    if start is None:
+        raise ValueError(f"{error}: no block given, see config.ini.example")
+    return blocks
+
+
 def _read_ust_section(
     cfg,
-) -> Tuple[Dict[datetime, Decimal], Dict[str, bool], Dict[str, str]]:
+) -> Tuple[List[Steuerblock], Dict[str, bool], Dict[str, str]]:
     """
     read section [umsatzsteuer] of config.ini, see config.ini.example
 
-    :return: (rates, display settings, texts); all empty if the section does not exist
+    Values are read without interpolation, so that texts may contain "%".
+
+    :return: (blocks of tax rates, display settings, texts); all empty if the section
+        does not exist
     :raise ValueError: if the settings are invalid
     """
     if not cfg.has_section(UST_SECTION):
-        return {}, {}, {}
-    section = cfg[UST_SECTION]
-    rates: Dict[datetime, Decimal] = {}
+        return [], {}, {}
+    blocks: List[Steuerblock] = []
     display: Dict[str, bool] = {}
     texts: Dict[str, str] = {}
     error = f"config.ini, section [{UST_SECTION}]"
-    for key in section:
+    raw = {key: cfg.get(UST_SECTION, key, raw=True) for key in cfg[UST_SECTION]}
+    for key, value in raw.items():
         if key in UST_DISPLAY_SETTINGS:
             try:
-                display[key] = section.getboolean(key)
+                display[key] = cfg[UST_SECTION].getboolean(key)
             except ValueError as e:
                 raise ValueError(f"{error}: {e}")
         elif key in UST_TEXT_SETTINGS:
-            texts[key] = _read_ust_text(section, key, error)
-        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", key):
-            try:
-                rates[datetime.strptime(key, "%Y-%m-%d")] = Decimal(section[key])
-            except (ValueError, InvalidOperation):
-                raise ValueError(f"{error}: invalid line {key} = {section[key]}")
-        elif key in ("percent", "from"):
+            texts[key] = _read_ust_text(raw, key, error)
+        elif key == UST_RATES_SETTING:
+            blocks = _parse_steuersaetze(value, error)
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", key) or key in ("percent", "from"):
             raise ValueError(
-                f"{error}: the settings 'percent' and 'from' were replaced by one line per "
-                "tax rate, e.g. '2027-01-01 = 19', see config.ini.example"
+                f"{error}: the setting '{key}' was replaced by blocks in the setting "
+                f"'{UST_RATES_SETTING}', see config.ini.example"
             )
         else:
             raise ValueError(f"{error}: unknown setting '{key}'")
-    if not rates:
-        raise ValueError(f"{error}: no tax rate given, e.g. '2027-01-01 = 19'")
-    return rates, display, texts
+    if not blocks:
+        raise ValueError(
+            f"{error}: no tax rate given, add the setting '{UST_RATES_SETTING}', "
+            "see config.ini.example"
+        )
+    return blocks, display, texts
 
 
 class Steuerregeln(object):
     """
-    The tax rates (Umsatzsteuer) included in the prices, depending on the date.
+    The tax rates (Umsatzsteuer) included in the prices, depending on the date and on
+    the client account that paid.
 
     The rates are a rule of the bookkeeping, not a setting of an output: an invoice always
-    includes the same tax, whoever shows it. Invoices and bookings therefore look up the
-    rate for their date themselves (:attr:`Rechnung.ust`, :attr:`Buchung.ust`), from the
-    rules returned by :meth:`aktuell`, which are read once from config.ini.
+    includes the same tax, whoever shows it. Invoices and bookings therefore look up their
+    rate themselves (:attr:`Rechnung.ust`, :attr:`Buchung.ust`), from the rules returned
+    by :meth:`aktuell`, which are read once from config.ini.
 
-    :param rates: {first day: rate in percent}. A rate applies from 00:00 of its first day
-        until the next one. Before the first day, the prices include no tax (shown as
-        :data:`UST_NONE`). A rate of 0 means tax-free (shown as 0.00).
+    :param blocks: tax rates from a date on, see :class:`Steuerblock`. Before the first
+        block, the prices include no tax (shown as :data:`UST_NONE`).
     :param text_no_tax_before_first_date: shown under the total of an invoice before the
-        first rate, instead of the line "davon Ust (19%): -----"; None: that line
+        first block, instead of the line "davon Ust (19%): -----"; None: that line
     :param export_text_no_tax_before_first_date: shown in the CSV export of invoices for an
-        invoice before the first rate, instead of :data:`UST_NONE`; None: UST_NONE
+        invoice before the first block, instead of :data:`UST_NONE`; None: UST_NONE
     """
 
     _aktuell: Optional["Steuerregeln"] = None
 
     def __init__(
         self,
-        rates: Dict[datetime, Decimal],
+        blocks: List[Steuerblock],
         text_no_tax_before_first_date: Optional[str] = None,
         export_text_no_tax_before_first_date: Optional[str] = None,
     ):
         self.text_no_tax_before_first_date = text_no_tax_before_first_date
         self.export_text_no_tax_before_first_date = export_text_no_tax_before_first_date
-        self.rates: List[Tuple[datetime, Decimal]] = []
-        for start, percent in sorted(rates.items()):
-            if not isinstance(start, datetime):
-                raise TypeError(
-                    f"first day of a tax rate must be a datetime: {start!r}"
-                )
-            percent = Decimal(percent)
-            if not (percent.is_finite() and 0 <= percent < 100):
-                raise ValueError(
-                    f"tax rate from {start:%Y-%m-%d} must be between 0 and 100, "
-                    f"not {percent}"
-                )
-            self.rates.append((start, percent))
-        distinct: List[Decimal] = []
-        for _, percent in self.rates:
-            if percent not in distinct:
-                distinct.append(percent)
-        # column title, e.g. "Ust (19%)"
+        self.blocks: List[Steuerblock] = sorted(blocks, key=lambda b: b.start)
+        for a, b in zip(self.blocks, self.blocks[1:]):
+            if a.start == b.start:
+                raise ValueError(f"two blocks of tax rates from {a.start:%Y-%m-%d}")
+        # column title, e.g. "Ust (19%, 7%)": every rate above 0, in order of appearance
+        distinct: List[str] = []
+        for block in self.blocks:
+            for satz in [block.standard] + [satz for _, satz in block.tags]:
+                if satz.rate and satz.percent not in distinct:
+                    distinct.append(satz.percent)
         if distinct:
             self.title = "Ust (" + ", ".join(f"{p}%" for p in distinct) + ")"
         else:
@@ -328,14 +511,14 @@ class Steuerregeln(object):
     @classmethod
     def from_config(cls, cfg) -> "Steuerregeln":
         """
-        read the rates from section [umsatzsteuer] of config.ini
+        read the rules from section [umsatzsteuer] of config.ini
 
         Without the section, there are no rates: no line includes tax.
 
         :raise ValueError: if the settings are invalid
         """
-        rates, _, texts = _read_ust_section(cfg)
-        return cls(rates, **texts)
+        blocks, _, texts = _read_ust_section(cfg)
+        return cls(blocks, **texts)
 
     @classmethod
     def aktuell(cls) -> "Steuerregeln":
@@ -357,40 +540,55 @@ class Steuerregeln(object):
         """
         cls._aktuell = regeln
 
-    def rate(self, date: datetime) -> Optional[Decimal]:
+    def satz(
+        self, date: datetime, kommentar: Optional[str] = None
+    ) -> Optional[Steuersatz]:
         """
-        tax rate in percent at the given date, or None before the first rate
+        tax rate at the given date, or None before the first block
 
-        >>> regeln = Steuerregeln({datetime(2027, 1, 1): Decimal(19)})
-        >>> regeln.rate(datetime(2027, 1, 1)), regeln.rate(datetime(2026, 12, 31, 23, 59))
-        (Decimal('19'), None)
+        :param kommentar: comment of the client account that paid, see
+            :meth:`Steuerblock.satz`
+
+        >>> regeln = Steuerregeln([Steuerblock(datetime(2027, 1, 1),
+        ...     Steuersatz(Decimal("0.19"), "davon Ust (19%)"),
+        ...     [("intern", Steuersatz(0, "Nicht steuerbarer Innenumsatz"))])])
+        >>> regeln.satz(datetime(2027, 1, 1)), regeln.satz(datetime(2026, 12, 31, 23, 59))
+        (Steuersatz(0.19, 'davon Ust (19%)'), None)
+        >>> regeln.satz(datetime(2027, 1, 1), "Lehrstuhl #intern#")
+        Steuersatz(0, 'Nicht steuerbarer Innenumsatz')
         """
         result = None
-        for start, percent in self.rates:
-            if date < start:
+        for block in self.blocks:
+            if date < block.start:
                 break
-            result = percent
-        return result
+            result = block
+        return None if result is None else result.satz(kommentar)
 
-    def included(self, amount, date: datetime) -> Optional[Decimal]:
+    def included(
+        self, amount, date: datetime, kommentar: Optional[str] = None
+    ) -> Optional[Decimal]:
         """
         tax included in amount at the given date, rounded to cents (see :func:`round_cents`)
 
         :param amount: Decimal, int or (exact) Fraction, see :func:`exact_amount`
+        :param kommentar: see :meth:`satz`
         :raise UstError: if the amount is invalid or too large
 
-        :return: tax, or None before the first rate
+        :return: tax, or None if the amount includes no tax (before the first block, or
+            at a rate of 0)
 
-        >>> regeln = Steuerregeln({datetime(2027, 1, 1): Decimal(19)})
+        >>> regeln = Steuerregeln([Steuerblock(datetime(2027, 1, 1),
+        ...     Steuersatz(Decimal("0.19"), "davon Ust (19%)"))])
         >>> regeln.included(Decimal("1.00"), datetime(2027, 1, 1))
         Decimal('0.16')
         >>> regeln.included(Decimal("1.00"), datetime(2026, 12, 31))
         """
-        percent = self.rate(date)
-        if percent is None:
+        satz = self.satz(date, kommentar)
+        if satz is None or not satz.rate:
             return None
-        percent = Fraction(percent)
-        return round_cents(exact_amount(amount) * percent / (100 + percent))
+        rate = Fraction(satz.rate)
+        exact = exact_amount(amount)
+        return round_cents(exact * rate / (1 + rate))
 
 
 class UstAnzeige(object):
@@ -420,8 +618,8 @@ class UstAnzeige(object):
 
         :raise ValueError: if the settings are invalid
         """
-        rates, display, _ = _read_ust_section(cfg)
-        if not rates:
+        blocks, display, _ = _read_ust_section(cfg)
+        if not blocks:
             return cls()
         return cls(**{key: display.get(key, True) for key in UST_DISPLAY_SETTINGS})
 
@@ -437,13 +635,16 @@ class NoDataFound(Exception):
 
 
 class Rechnung(object):
-    __slots__ = ["id", "datum", "positionen", "_zahlungsart"]
+    __slots__ = ["id", "datum", "positionen", "_zahlungsart", "_kunde_kommentar"]
 
     def __init__(self, id=None, datum=None):
         self.id = id
         # payment method, set by _load_zahlungsarten() when loaded from the database:
         # a description, or the error found (raised when the payment method is used)
         self._zahlungsart: Union[None, str, ZahlungsartError] = None
+        # comment of the client account that paid, for the tags of the tax rate (see
+        # Steuerblock); None if not paid from a client account or not loaded
+        self._kunde_kommentar: Optional[str] = None
 
         if not datum:
             self.datum = datetime.now()
@@ -497,36 +698,64 @@ class Rechnung(object):
         return exact
 
     @property
+    def ust_satz(self) -> Optional[Steuersatz]:
+        """
+        tax rate of the invoice: from its date and the tags of the client account that
+        paid it (see :class:`Steuerregeln`); None before the first block
+
+        For an invoice that was not loaded from the database, the client account is not
+        known: the rate for accounts without tag is used.
+        """
+        return Steuerregeln.aktuell().satz(self.datum, self._kunde_kommentar)
+
+    @property
     def ust(self) -> Optional[Decimal]:
         """
-        tax included in the invoice, at the rate of its date (see :class:`Steuerregeln`)
+        tax included in the invoice, see :attr:`ust_satz`
 
         The tax is calculated from the total, not per position: the rounded tax of each
         position would not add up to the tax of the invoice.
 
-        :return: tax, or None if the invoice includes no tax (before the first rate)
+        :return: tax, or None if the invoice includes no tax (before the first block, or
+            at a rate of 0)
         :raise UstError: see :meth:`summe_exact`
         """
-        return Steuerregeln.aktuell().included(self.summe_exact(), self.datum)
-
-    @property
-    def ust_title(self) -> str:
-        """e.g. "Ust (19%)": with the rate of this invoice, if it includes tax"""
-        rate = Steuerregeln.aktuell().rate(self.datum)
-        return Steuerregeln.aktuell().title if rate is None else f"Ust ({rate}%)"
+        return Steuerregeln.aktuell().included(
+            self.summe_exact(), self.datum, self._kunde_kommentar
+        )
 
     def ust_text(self, fmt, no_tax_text: Optional[str] = None) -> str:
         """
-        :attr:`ust` as text
+        :attr:`ust` as text, for a column of tax amounts
 
         :param fmt: function that formats an amount (Decimal) as string
-        :param no_tax_text: text if the invoice includes no tax; None: UST_NONE
-        :return: formatted tax, or no_tax_text if the invoice includes no tax
+        :param no_tax_text: text before the first block; None: UST_NONE
+        :return: formatted tax; at a rate of 0 the text of the rate (e.g. "Nicht
+            steuerbarer Innenumsatz"); before the first block no_tax_text
         """
-        total = self.ust
-        if total is None:
+        satz = self.ust_satz
+        if satz is None:
             return UST_NONE if no_tax_text is None else no_tax_text
-        return fmt(total)
+        if not satz.rate:
+            return satz.text
+        return fmt(self.ust)
+
+    def ust_zeile(self) -> str:
+        """
+        line under the total, e.g. "davon Ust (19%): 0,80 EUR"; at a rate of 0 only the
+        text of the rate, e.g. "Nicht steuerbarer Innenumsatz"
+
+        :raise UstError: see :attr:`ust`
+        """
+        regeln = Steuerregeln.aktuell()
+        satz = self.ust_satz
+        if satz is None:
+            if regeln.text_no_tax_before_first_date is not None:
+                return regeln.text_no_tax_before_first_date
+            return f"davon {regeln.title}: {UST_NONE}"
+        if not satz.rate:
+            return satz.text
+        return f"{satz.text}: {moneyfmt(self.ust)} EUR"
 
     @property
     def zahlungsart(self) -> str:
@@ -561,7 +790,10 @@ class Rechnung(object):
         if not rechnungen:
             return
         rechnung_by_id = {r.id: r for r in rechnungen}
-        payments: Dict[int, List[str]] = {r.id: [] for r in rechnungen}
+        # [(payment method, comment of the client account or None)]
+        payments: Dict[int, List[Tuple[str, Optional[str]]]] = {
+            r.id: [] for r in rechnungen
+        }
         errors: Dict[int, ZahlungsartError] = {}
         # a single invoice: only its rows. Many: all rows at once, which is faster than
         # one query per invoice (kundenbuchung has no index on rechnung).
@@ -587,22 +819,26 @@ class Rechnung(object):
                         f"does not match the invoice total {summe}"
                     ),
                 )
-            payments[rechnung].append(f"bezahlt mit {konto}")
+            payments[rechnung].append((f"bezahlt mit {konto}", None))
         cur.execute(
-            "SELECT rechnung, kunde, betrag FROM kundenbuchung "
-            "WHERE typeof(rechnung) = 'integer' " + where + "ORDER BY id",
+            "SELECT kundenbuchung.rechnung, kundenbuchung.kunde, kundenbuchung.betrag, "
+            "kunde.kommentar FROM kundenbuchung "
+            "LEFT JOIN kunde ON kunde.id = kundenbuchung.kunde "
+            "WHERE typeof(rechnung) = 'integer' " + where + "ORDER BY kundenbuchung.id",
             params,
         )
-        for rechnung, kunde, betrag in cur.fetchall():
+        for rechnung, kunde, betrag, kommentar in cur.fetchall():
             # Rows with a different amount are ignored: older versions of
             # "kassenbuch.py client payup/charge" wrongly stored comments as invoice number.
             if (
                 rechnung in payments
                 and Decimal(betrag) == -rechnung_by_id[rechnung].summe
             ):
-                payments[rechnung].append(f"gebucht auf Kunde {kunde}")
-        for rechnung, texts in payments.items():
+                payments[rechnung].append((f"gebucht auf Kunde {kunde}", kommentar))
+        for rechnung, found in payments.items():
             r = rechnung_by_id[rechnung]
+            texts = [text for text, _ in found]
+            r._kunde_kommentar = None
             if rechnung in errors:
                 r._zahlungsart = errors[rechnung]
             elif len(texts) != 1:
@@ -616,7 +852,7 @@ class Rechnung(object):
                     + ", expected exactly one"
                 )
             else:
-                r._zahlungsart = texts[0]
+                r._zahlungsart, r._kunde_kommentar = found[0]
 
     def to_string(self, show_ust: bool = False):
         """
@@ -638,12 +874,7 @@ class Rechnung(object):
 
         s += "Summe: " + moneyfmt(self.summe) + " EUR\n"
         if show_ust:
-            no_tax_text = Steuerregeln.aktuell().text_no_tax_before_first_date
-            if self.ust is None and no_tax_text is not None:
-                s += no_tax_text + "\n"
-            else:
-                total = self.ust_text(lambda x: moneyfmt(x) + " EUR")
-                s += f"davon {self.ust_title}: {total}\n"
+            s += self.ust_zeile() + "\n"
         return s
 
     def _load_positionen(self, cur):
@@ -863,9 +1094,11 @@ class Buchung(object):
     @property
     def ust(self) -> Optional[Decimal]:
         """
-        tax included in the amount, at the rate of its date (see :class:`Steuerregeln`)
+        tax included in the amount, at the rate of its date for accounts without tag (see
+        :class:`Steuerregeln`): bookings never belong to purchases on a client account
 
-        None for bookings without an invoice (e.g. transfers), these are not sales.
+        None for bookings without an invoice (e.g. transfers), these are not sales, and
+        for bookings without tax (before the first block, or at a rate of 0).
         """
         if not self.rechnung:
             return None

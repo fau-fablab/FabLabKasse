@@ -28,7 +28,8 @@ from .kassenbuch import (
     parse_args,
 )
 from .kassenbuch import argparse_parse_date, argparse_parse_currency
-from .kassenbuch import Steuerregeln, UstAnzeige, round_cents, main
+from .kassenbuch import Steuerregeln, Steuerblock, Steuersatz, UstAnzeige
+from .kassenbuch import round_cents, main
 from .kassenbuch import UstError, ZahlungsartError
 from hypothesis import given, reproduce_failure
 from hypothesis.strategies import text, datetimes
@@ -47,6 +48,25 @@ from configparser import ConfigParser
 from decimal import localcontext, ROUND_DOWN
 from fractions import Fraction
 from hypothesis.strategies import decimals
+
+
+# 19 % from 2027-01-01, as setting "steuersaetze"
+BLOCK_19 = """
+gueltig_ab: 2027-01-01
+steuersatz: 0.19
+text: davon Ust (19%)"""
+
+
+def ust19(**texts) -> Steuerregeln:
+    """rules with 19 % from 2027-01-01, like BLOCK_19"""
+    return Steuerregeln(
+        [
+            Steuerblock(
+                datetime(2027, 1, 1), Steuersatz(Decimal("0.19"), "davon Ust (19%)")
+            )
+        ],
+        **texts,
+    )
 
 
 class KassenbuchTestCase(unittest.TestCase):
@@ -232,7 +252,7 @@ class UstTestCase(unittest.TestCase):
 
     def setUp(self):
         """create a database with invoices before and after the tax starts"""
-        Steuerregeln.setzen(Steuerregeln({self.UST_FROM: Decimal(19)}))
+        Steuerregeln.setzen(ust19())
         # read from config.ini again in other tests
         self.addCleanup(Steuerregeln.setzen, None)
         tempdir = tempfile.TemporaryDirectory()
@@ -287,12 +307,16 @@ class UstTestCase(unittest.TestCase):
         cfg = ConfigParser()
         cfg["general"] = {"db_file": self.db_file}
         if ust_settings:
-            cfg["umsatzsteuer"] = ust_settings
+            # read as text, like config.ini: multi-line values are indented, "%" is kept
+            lines = ["[umsatzsteuer]"]
+            for key, value in ust_settings.items():
+                lines.append(f"{key} = " + value.replace("\n", "\n    "))
+            cfg.read_string("\n".join(lines))
         return cfg
 
     def ust_config(self, **settings) -> ConfigParser:
         """configuration with 19 % from 2027-01-01 and the given further settings"""
-        return self.config(**{"2027-01-01": "19"}, **settings)
+        return self.config(steuersaetze=BLOCK_19, **settings)
 
     def export(self, what, cfg):
         """return the rows of the CSV export, without empty lines"""
@@ -317,7 +341,7 @@ class UstTestCase(unittest.TestCase):
 
     def test_round_cents(self):
         """test calculation and rounding, also symmetric for negative amounts"""
-        ust = Steuerregeln({self.UST_FROM: Decimal(19)})
+        ust = ust19()
         for amount, expected in [
             ("1.00", "0.16"),
             ("119.00", "19.00"),
@@ -341,11 +365,13 @@ class UstTestCase(unittest.TestCase):
                 str(ust.included(Decimal(amount), self.UST_FROM)), expected
             )
         # 7 %, receipt from REWE
-        ust7 = Steuerregeln({self.UST_FROM: Decimal("7.0")})
+        ust7 = Steuerregeln(
+            [Steuerblock(self.UST_FROM, Steuersatz(Decimal("0.07"), "davon Ust (7%)"))]
+        )
         self.assertEqual(
             ust7.included(Decimal("59.72"), self.UST_FROM), Decimal("3.91")
         )
-        self.assertEqual(ust7.title, "Ust (7.0%)")
+        self.assertEqual(ust7.title, "Ust (7%)")
         # independent of the decimal context
         with localcontext() as ctx:
             ctx.prec = 3
@@ -359,7 +385,7 @@ class UstTestCase(unittest.TestCase):
     @given(decimals(min_value=-(10**9), max_value=10**9, places=4))
     def test_storno(self, amount):
         """the tax of a cancellation invoice exactly cancels the tax of the original"""
-        ust = Steuerregeln({self.UST_FROM: Decimal(19)})
+        ust = ust19()
         tax = ust.included(amount, self.UST_FROM)
         self.assertEqual(ust.included(-amount, self.UST_FROM), -tax)
         # and the tax differs from the exact value by at most half a cent
@@ -368,7 +394,7 @@ class UstTestCase(unittest.TestCase):
 
     def test_exact_amounts(self):
         """amounts that are too large, or invoice totals that Decimal rounded, are refused"""
-        ust = Steuerregeln({self.UST_FROM: Decimal(19)})
+        ust = ust19()
         self.assertEqual(
             ust.included(Decimal(10**9), self.UST_FROM), Decimal("159663865.55")
         )
@@ -389,35 +415,42 @@ class UstTestCase(unittest.TestCase):
         """test reading the settings from config.ini"""
         # without section [umsatzsteuer]: no tax, and no tax column
         regeln = Steuerregeln.from_config(self.config())
-        self.assertEqual(regeln.rates, [])
+        self.assertEqual(regeln.blocks, [])
         self.assertIsNone(regeln.included(Decimal(1), datetime(2030, 1, 1)))
         self.assertFalse(any(vars(UstAnzeige.from_config(self.config())).values()))
         # with it: every output shows the tax unless switched off
         regeln = Steuerregeln.from_config(self.ust_config())
-        self.assertEqual(regeln.rates, [(self.UST_FROM, Decimal(19))])
+        self.assertEqual(
+            [
+                (b.start, b.standard.rate, b.standard.text, b.tags)
+                for b in regeln.blocks
+            ],
+            [(self.UST_FROM, Decimal("0.19"), "davon Ust (19%)", [])],
+        )
         self.assertEqual(regeln.title, "Ust (19%)")
         self.assertTrue(all(vars(UstAnzeige.from_config(self.ust_config())).values()))
         anzeige = UstAnzeige.from_config(self.ust_config(show_bookings="off"))
         self.assertFalse(anzeige.show_bookings)
         self.assertTrue(anzeige.show_invoices)
         for invalid, regex in [
-            ({"2027-01-01": "19", "export_book": "vielleicht"}, "Not a boolean"),
-            ({"2027-01-01": "neunzehn"}, "invalid line 2027-01-01"),
-            ({"2027-01-01": "119"}, "between 0 and 100"),
-            ({"2027-01-01": "-1"}, "between 0 and 100"),
+            ({"steuersaetze": BLOCK_19, "export_book": "vielleicht"}, "Not a boolean"),
+            ({"2027-01-01": "19"}, "'2027-01-01' was replaced by blocks"),
+            ({"percent": "19", "from": "2027-01-01"}, "replaced by blocks"),
             ({"01.01.2027": "19"}, "unknown setting '01.01.2027'"),
-            ({"percent": "19", "from": "2027-01-01"}, "replaced by one line per"),
             ({"show_invoices": "on"}, "no tax rate"),
             (
-                {"2027-01-01": "19", "text_no_tax_before_first_date": ""},
+                {"steuersaetze": BLOCK_19, "text_no_tax_before_first_date": ""},
                 "'text_no_tax_before_first_date' must not be empty",
             ),
             (
-                {"2027-01-01": "19", "export_text_no_tax_before_first_date": '" "'},
+                {
+                    "steuersaetze": BLOCK_19,
+                    "export_text_no_tax_before_first_date": '" "',
+                },
                 "'export_text_no_tax_before_first_date' must not be empty",
             ),
             (
-                {"2027-01-01": "19", "text_no_tax_before_first_date": "a\nb"},
+                {"steuersaetze": BLOCK_19, "text_no_tax_before_first_date": "a\nb"},
                 "must be a single line",
             ),
         ]:
@@ -475,11 +508,7 @@ class UstTestCase(unittest.TestCase):
         default_book = self.export("book", self.ust_config())
 
         # mail text: exactly the line "davon Ust (19%): -----" is replaced
-        Steuerregeln.setzen(
-            Steuerregeln(
-                {self.UST_FROM: Decimal(19)}, text_no_tax_before_first_date=text
-            )
-        )
+        Steuerregeln.setzen(ust19(text_no_tax_before_first_date=text))
         self.assertEqual(
             show(), default_show.replace("davon Ust (19%): -----\n", text + "\n")
         )
@@ -518,31 +547,31 @@ class UstTestCase(unittest.TestCase):
             default_book,
         )
         # the mail text has its own setting
-        Steuerregeln.setzen(
-            Steuerregeln(
-                {self.UST_FROM: Decimal(19)},
-                export_text_no_tax_before_first_date=csv_text,
-            )
-        )
+        Steuerregeln.setzen(ust19(export_text_no_tax_before_first_date=csv_text))
         self.assertEqual(show(), default_show)
 
     def test_rate_history(self):
         """each invoice and booking includes the tax at the rate of its date"""
+
+        def block(start, rate, text):
+            return Steuerblock(start, Steuersatz(Decimal(rate), text))
+
         regeln = Steuerregeln(
-            {
-                datetime(2028, 7, 1): Decimal(16),
-                self.UST_FROM: Decimal(19),
-                datetime(2029, 1, 1): Decimal(0),
-            }
+            [
+                block(datetime(2028, 7, 1), "0.16", "davon Ust (16%)"),
+                block(self.UST_FROM, "0.19", "davon Ust (19%)"),
+                block(datetime(2029, 1, 1), "0", "Keine Umsatzsteuer"),
+            ]
         )
-        self.assertEqual(regeln.title, "Ust (19%, 16%, 0%)")
+        # a rate of 0 is not listed in the title
+        self.assertEqual(regeln.title, "Ust (19%, 16%)")
         for date, expected in [
             (self.BEFORE, None),
             (self.UST_FROM, Decimal("0.16")),
             (datetime(2028, 6, 30, 23, 59, 59), Decimal("0.16")),
             (datetime(2028, 7, 1), Decimal("0.14")),  # 1.00 * 16/116 = 0.1379...
-            (datetime(2029, 1, 1), Decimal("0.00")),
-            (datetime(2040, 1, 1), Decimal("0.00")),
+            (datetime(2029, 1, 1), None),
+            (datetime(2040, 1, 1), None),
         ]:
             self.assertEqual(regeln.included(Decimal("1.00"), date), expected, date)
 
@@ -555,21 +584,228 @@ class UstTestCase(unittest.TestCase):
         r = Rechnung(datum=self.BEFORE)
         r.add_position("Testartikel", Decimal("1.00"))
         self.assertIsNone(r.ust)
-        self.assertIn("davon Ust (19%, 16%, 0%): -----\n", r.to_string(show_ust=True))
+        self.assertIn("davon Ust (19%, 16%): -----\n", r.to_string(show_ust=True))
+        # rate 0: the text alone, no amount
+        r = Rechnung(datum=datetime(2029, 1, 1))
+        r.add_position("Testartikel", Decimal("1.00"))
+        self.assertIsNone(r.ust)
+        self.assertIn(
+            "Summe: 1,00 EUR\nKeine Umsatzsteuer\n", r.to_string(show_ust=True)
+        )
+        self.assertEqual(r.ust_text(str, "vorher"), "Keine Umsatzsteuer")
         b = Buchung("FAUKarte", Decimal("1.00"), rechnung=1, datum=datetime(2028, 7, 1))
         self.assertEqual(b.ust, Decimal("0.14"))
+        b = Buchung("FAUKarte", Decimal("1.00"), rechnung=1, datum=datetime(2029, 1, 1))
+        self.assertIsNone(b.ust)
         self.assertIsNone(Buchung("A", Decimal("1.00"), kommentar="Umbuchung").ust)
+
+    def test_blocks_config(self):
+        """test reading the blocks of the setting "steuersaetze" """
+        regeln = Steuerregeln.from_config(
+            self.config(
+                steuersaetze="""
+                    gueltig_ab: 2027-01-01
+                    steuersatz: 0.19
+                    text: davon Ust (19%)
+                    tag: intern
+                    steuersatz: 0
+                    text: "Nicht steuerbarer Innenumsatz"
+
+                    gueltig_ab: 2028-07-01
+                    steuersatz: 0.16
+                    text: davon Ust (16%)
+                    tag: intern
+                    steuersatz: 0
+                    text: Nicht steuerbarer Innenumsatz
+                    tag: ermaessigt
+                    steuersatz: 0.084
+                    text: davon Ust (8,4%): Satz 1:2
+                """
+            )
+        )
+        self.assertEqual(regeln.title, "Ust (19%, 16%, 8.4%)")
+        self.assertEqual(
+            [
+                [(b.start, b.standard.rate, b.standard.text)]
+                + [(tag, satz.rate, satz.text) for tag, satz in b.tags]
+                for b in regeln.blocks
+            ],
+            [
+                [
+                    (self.UST_FROM, Decimal("0.19"), "davon Ust (19%)"),
+                    ("intern", Decimal(0), "Nicht steuerbarer Innenumsatz"),
+                ],
+                [
+                    (datetime(2028, 7, 1), Decimal("0.16"), "davon Ust (16%)"),
+                    ("intern", Decimal(0), "Nicht steuerbarer Innenumsatz"),
+                    # "%" and ":" in the text are kept
+                    ("ermaessigt", Decimal("0.084"), "davon Ust (8,4%): Satz 1:2"),
+                ],
+            ],
+        )
+        # 5.00 * 0.084 / 1.084 = 0.387...
+        self.assertEqual(
+            regeln.included(Decimal("5.00"), datetime(2028, 7, 1), "#ermaessigt#"),
+            Decimal("0.39"),
+        )
+
+        def blocks(*lines):
+            return {"steuersaetze": "\n".join(lines)}
+
+        start = "gueltig_ab: 2027-01-01"
+        rate = "steuersatz: 0.19"
+        text = "text: davon Ust (19%)"
+        for invalid, regex in [
+            (blocks(rate, text), "line 1 'steuersatz: 0.19': expected 'gueltig_ab:'"),
+            (blocks("gueltig_ab: 01.01.2027", rate, text), "YYYY-MM-DD"),
+            (blocks(start, "steuersatz: 19", text), "did you mean 0.19"),
+            (blocks(start, "steuersatz: 0,19", text), "use a dot"),
+            (blocks(start, "steuersatz: neunzehn", text), "not a number"),
+            (blocks(start, "steuersatz: -0.1", text), "at least 0"),
+            (blocks(start, "steuersatz: 1", text), "less than 1"),
+            (blocks(start, rate), "ends before 'text'"),
+            (blocks(start, rate, "text:"), "must not be empty"),
+            (blocks(start, text), "expected 'steuersatz:'"),
+            (blocks(start, rate, text, "tag: intern", text), "expected 'steuersatz:'"),
+            (blocks(start, rate, text, "tag: intern"), "ends before 'steuersatz'"),
+            (blocks(start, rate, text, "satz: 0"), "expected 'gueltig_ab:'"),
+            (blocks(start, rate, text, "steuersatz: 0"), "expected 'tag:' or"),
+            (
+                blocks(start, rate, text, "gueltig_ab: 2026-01-01", rate, text),
+                "must come after the block from 2027-01-01",
+            ),
+            (
+                blocks(start, rate, text, start, rate, text),
+                "must come after the block from 2027-01-01",
+            ),
+            (
+                blocks(start, rate, text, "tag: a", rate, text, "tag: A", rate, text),
+                "tag 'A' is listed twice",
+            ),
+            (blocks(start, rate, text, "tag: a b", rate, text), "may only contain"),
+            (
+                blocks(start, rate, text, "tag: #intern#", rate, text),
+                "may only contain",
+            ),
+            (blocks(), "no block given"),
+        ]:
+            with self.assertRaisesRegex(ValueError, regex, msg=invalid):
+                Steuerregeln.from_config(self.config(**invalid))
+
+    def test_tags(self):
+        """the tax rate depends on the tags in the comment of the client account that paid"""
+        regeln = Steuerregeln(
+            [
+                Steuerblock(
+                    self.UST_FROM,
+                    Steuersatz(Decimal("0.19"), "davon Ust (19%)"),
+                    [
+                        ("intern", Steuersatz(0, "Nicht steuerbarer Innenumsatz")),
+                        (
+                            "ermaessigt",
+                            Steuersatz(Decimal("0.084"), "davon Ust (8,4%)"),
+                        ),
+                    ],
+                ),
+                # a new block does not take over the tags of the previous one
+                Steuerblock(
+                    datetime(2030, 1, 1), Steuersatz(Decimal("0.16"), "davon Ust (16%)")
+                ),
+            ],
+            text_no_tax_before_first_date="Keine USt, weil vor Stichtag 1.1.2027",
+        )
+        Steuerregeln.setzen(regeln)
+        cur = self.kasse.cur
+
+        def set_kommentar(kommentar):
+            cur.execute(
+                "UPDATE kunde SET kommentar = ? WHERE id = ?",
+                (kommentar, self.kunde_id),
+            )
+            self.kasse.con.commit()
+
+        def lines():
+            """line under the total of each invoice, loaded together and one by one"""
+            together = {r.id: r.ust_zeile() for r in self.kasse.rechnungen}
+            single = {
+                rid: Rechnung.load_from_id(rid, cur).ust_zeile() for rid in together
+            }
+            self.assertEqual(together, single)
+            return together
+
+        # invoice 3 (1.50 EUR) is paid from the client account
+        standard = {
+            1: "Keine USt, weil vor Stichtag 1.1.2027",
+            2: "davon Ust (19%): 0,05 EUR",
+            3: "davon Ust (19%): 0,24 EUR",
+            4: "davon Ust (19%): 0,16 EUR",
+        }
+        for kommentar in [None, "", "intern", "#intern", "#admin#", "#internal#"]:
+            set_kommentar(kommentar)
+            self.assertEqual(lines(), standard, kommentar)
+        for kommentar, line in [
+            ("#intern#", "Nicht steuerbarer Innenumsatz"),
+            ("Lehrstuhl XY #INTERN#", "Nicht steuerbarer Innenumsatz"),
+            ("#admin##intern#", "Nicht steuerbarer Innenumsatz"),
+            ("#ermaessigt#", "davon Ust (8,4%): 0,12 EUR"),  # 1.50 * 0.084/1.084
+            # several tags: the one listed last in the block wins, not the last in
+            # the comment
+            ("#ermaessigt# #intern#", "davon Ust (8,4%): 0,12 EUR"),
+            ("#intern# #ermaessigt#", "davon Ust (8,4%): 0,12 EUR"),
+        ]:
+            set_kommentar(kommentar)
+            self.assertEqual(lines(), {**standard, 3: line}, kommentar)
+
+        set_kommentar("#intern#")
+        r = Rechnung.load_from_id(3, cur)
+        self.assertIsNone(r.ust)
+        self.assertEqual(r.ust_text(str), "Nicht steuerbarer Innenumsatz")
+        self.assertEqual(
+            regeln.satz(datetime(2030, 1, 1), "#intern#").text, "davon Ust (16%)"
+        )
+        # not loaded from the database: the client account is not known
+        r = Rechnung(datum=self.UST_FROM)
+        r.add_position("Testartikel", Decimal("1.50"))
+        self.assertEqual(r.ust_zeile(), "davon Ust (19%): 0,24 EUR")
+
+        # text output and CSV export
+        text = self.kasse.to_string(
+            snapshot_time=datetime(2027, 2, 1),
+            show_ust_bookings=True,
+            show_ust_invoices=True,
+        )
+        self.assertIn("Summe: 1,50 EUR\nNicht steuerbarer Innenumsatz\n", text)
+        cfg = self.config(
+            steuersaetze=BLOCK_19
+            + "\ntag: intern\nsteuersatz: 0\ntext: Nicht steuerbarer Innenumsatz"
+        )
+        totals = [row for row in self.export("invoices", cfg) if row[2] == "Summe"]
+        self.assertEqual(
+            [(row[0], row[-1]) for row in totals],
+            [
+                ("1", "-----"),
+                ("2", "0,05"),
+                ("3", "Nicht steuerbarer Innenumsatz"),
+                ("4", "0,16"),
+            ],
+        )
+        # bookings: tags do not apply
+        self.assertEqual(
+            self.export("book", cfg), self.export("book", self.ust_config())
+        )
 
     def test_rules_from_config(self):
         """the rules are read from config.ini once, on first use"""
         Steuerregeln.setzen(None)
         with mock.patch(
             "FabLabKasse.kassenbuch.scriptHelper.getConfig",
-            return_value=self.config(**{"2027-01-01": "7"}),
+            return_value=self.config(
+                steuersaetze="gueltig_ab: 2027-01-01\nsteuersatz: 0.07\ntext: davon Ust (7%)"
+            ),
         ) as get_config:
             r = Rechnung.load_from_id(4, self.kasse.cur)
             self.assertEqual(r.ust, Decimal("0.07"))
-            self.assertEqual(r.ust_title, "Ust (7%)")
+            self.assertEqual(r.ust_zeile(), "davon Ust (7%): 0,07 EUR")
             self.assertEqual(Steuerregeln.aktuell().title, "Ust (7%)")
         get_config.assert_called_once_with()
 

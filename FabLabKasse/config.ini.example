@@ -79,11 +79,38 @@ log_file=magposlog_development.sqlite3
 ; Show the tax (Umsatzsteuer) included in the prices in "kassenbuch.py show" and
 ; "kassenbuch.py export". Without this section, no tax is shown.
 ;[umsatzsteuer]
-; tax rates: one line per change, first day (YYYY-MM-DD) = rate in percent. A rate applies
-; from 00:00 of its first day until the next line. Lines before the first day show "-----";
-; a rate of 0 means tax-free. Every invoice and booking includes the tax at the rate of its
-; own date, so add a line for a new rate instead of changing the existing ones.
-;2027-01-01 = 19
+; tax rates (setting "steuersaetze"): one block per change, each line indented, one
+; "key: value" per line. Each block starts with
+;   gueltig_ab: first day (YYYY-MM-DD); the block applies from 00:00 of that day until the next
+;   steuersatz: rate as a decimal fraction, e.g. 0.19 for 19 %, 0.084 for 8.4 %; 0 = no tax
+;   text:       shown under the invoice total, followed by the amount ("davon Ust (19%): 0,80
+;               EUR"); at a rate of 0 the text alone (e.g. "Nicht steuerbarer Innenumsatz")
+; These apply to every payment that is not from a client account with one of the tags below.
+; Then any number of
+;   tag:        name; applies to client accounts whose comment contains "#name#" (case is
+;               ignored). If an account has several tags of the block, the one listed last wins.
+;   steuersatz: ... and text: ... as above
+; For a change, add a new block at the end and keep the old ones: every invoice uses the block
+; of its own date. A new block does not take over the tags of the previous one, list them again.
+; Before the first block, no tax is shown ("-----"). Bookings always use the rate without tag.
+; Example with a second block from 2028-07-01:
+;steuersaetze =
+;    gueltig_ab: 2027-01-01
+;    steuersatz: 0.19
+;    text: davon Ust (19%)
+;    tag: intern
+;    steuersatz: 0
+;    text: Nicht steuerbarer Innenumsatz
+;
+;    gueltig_ab: 2028-07-01
+;    steuersatz: 0.16
+;    text: davon Ust (16%)
+;    tag: intern
+;    steuersatz: 0
+;    text: Nicht steuerbarer Innenumsatz
+;    tag: ermaessigt
+;    steuersatz: 0.084
+;    text: davon Ust (8,4%)
 ;
 ; The tax is calculated and shown per invoice, not per position: "davon Ust" below the total,
 ; and an extra line "Summe" per invoice in the CSV export of invoices.
@@ -93,7 +120,7 @@ log_file=magposlog_development.sqlite3
 ;show_invoices = on
 ;show_bookings = on
 ;
-; optional texts for invoices before the first tax rate (one line each, without them: "-----")
+; optional texts for invoices before the first block (one line each, without them: "-----")
 ; instead of the line "davon Ust (19%): -----" under the total, in the mail text and "show":
 ;text_no_tax_before_first_date = Keine USt, weil vor Stichtag 1.1.2027
 ; instead of "-----" in the line "Summe" of the CSV export of invoices:
