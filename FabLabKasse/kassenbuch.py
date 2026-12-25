@@ -2006,7 +2006,7 @@ def show_or_export(args, k: "Kasse", anzeige: UstAnzeige, startup_time) -> None:
             + ([ust_title] if ust_book else [])
         )
         # Content
-        for b in k.buchungen:
+        for b in k.get_buchungen(args.from_date, args.until_date):
             writer.writerow(
                 [
                     str(b.datum),
@@ -2035,7 +2035,7 @@ def show_or_export(args, k: "Kasse", anzeige: UstAnzeige, startup_time) -> None:
             + ([ust_title] if ust_invoices else [])
         )
         # Content
-        for r in k.rechnungen:
+        for r in k.get_rechnungen(args.from_date, args.until_date):
             for p in r.positionen:
                 writer.writerow(
                     [
