@@ -28,7 +28,7 @@ from .offline_base import AbstractOfflineShoppingBackend, Client
 from decimal import Decimal
 from ..payment_methods import ManualCashPayment, FAUCardPayment
 from ... import scriptHelper
-from ...kassenbuch import Kasse, Rechnung, Buchung, Kunde
+from ...kassenbuch import Kasse, Rechnung, Buchung, Kunde, Steuerregeln
 import socket
 import itertools
 import sqlite3
@@ -199,6 +199,10 @@ def remove_empty_categories(
 class ShoppingBackend(AbstractOfflineShoppingBackend):
     def __init__(self, cfg):
         self._kasse = Kasse(cfg.get("general", "db_file"))
+        self._cfg = cfg
+        # Read the tax rules now: invalid settings must stop the program at startup,
+        # not when an invoice is stored after the customer has paid.
+        Steuerregeln.setzen(Steuerregeln.from_config(cfg))
 
         products = load_products_from_web(cfg)
         (categories, root_category_id) = load_categories_from_web(cfg)
@@ -267,12 +271,21 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         assert rechnung.summe == method.amount_paid - method.amount_returned
         rechnung.store(self._kasse.cur)
         logging.info("stored payment in Rechnung#{0}".format(rechnung.id))
+        beleg_id = self._store_beleg(rechnung)
 
         b1 = Buchung(str(destination), rechnung.summe, rechnung=rechnung.id)
         b2 = Buchung(str(origin), -rechnung.summe, rechnung=rechnung.id, datum=b1.datum)
         self._kasse.buchen([b1, b2])  # implies database commit
 
-        self._get_current_order_obj().rechnung_for_receipt = rechnung
+        order = self._get_current_order_obj()
+        order.rechnung_for_receipt = rechnung
+        order.beleg_id = beleg_id
+
+    def _store_beleg(self, rechnung):
+        """store the receipt text of a new invoice (not yet printed), without commit"""
+        return self._kasse.beleg_speichern(
+            rechnung.id, rechnung.beleg_text(self._cfg), gedruckt=False
+        )
 
     def _rechnung_from_order_lines(self):
         """create Rechnung() object from current order"""
@@ -311,10 +324,20 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         assert hasattr(
             order, "rechnung_for_receipt"
         ), "given order is not ready for printing the receipt"
+        beleg_id = getattr(order, "beleg_id", None)
+        cfg = scriptHelper.getConfig()
+        text = order.rechnung_for_receipt.beleg_text(cfg)
         try:
-            order.rechnung_for_receipt.print_receipt(cfg=scriptHelper.getConfig())
+            order.rechnung_for_receipt.print_receipt(cfg=cfg, text=text)
         except socket.error as e:
             raise PrinterError("Socket error: " + str(e))
+        if beleg_id is None:
+            self._kasse.beleg_speichern(
+                order.rechnung_for_receipt.id, text, gedruckt=True
+            )
+            self._kasse.con.commit()
+        else:
+            self._kasse.beleg_gedruckt(beleg_id)
 
     def get_orders(self):
         # TODO implement this function, currently not used by GUI
@@ -323,8 +346,10 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
     def _store_client_payment(self, client):
         kunde = Kunde.load_from_id(client.client_id, self._kasse.cur)
         rechnung = self._rechnung_from_order_lines()
-        rechnung.store(self._kasse.cur)
+        # the tax depends on the tags in the comment of the client account
+        rechnung.store(self._kasse.cur, kunde_kommentar=kunde.kommentar)
         logging.info("stored client payment in Rechnung#{0}".format(rechnung.id))
+        self._store_beleg(rechnung)
 
         kunde.add_buchung(-rechnung.summe, rechnung=rechnung.id)
         kunde.store(self._kasse.cur)

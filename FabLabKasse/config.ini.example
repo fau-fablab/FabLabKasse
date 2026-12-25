@@ -76,51 +76,50 @@ device_name=MagnaCarta
 device_port=/home/vagrant/FabLabKasse/FabLabKasse/faucardPayment/magpos/emulator/fake-serial-dev
 log_file=magposlog_development.sqlite3
 
-; Show the tax (Umsatzsteuer) included in the prices in "kassenbuch.py show" and
-; "kassenbuch.py export". Without this section, no tax is shown.
+; Tax (Umsatzsteuer) included in the prices. Without this section, prices include no tax.
 ;[umsatzsteuer]
-; tax rates (setting "steuersaetze"): one block per change, each line indented, one
-; "key: value" per line. Each block starts with
-;   gueltig_ab: first day (YYYY-MM-DD); the block applies from 00:00 of that day until the next
-;   steuersatz: rate as a decimal fraction, e.g. 0.19 for 19 %, 0.084 for 8.4 %; 0 = no tax
-;   text:       shown under the invoice total, followed by the amount ("davon Ust (19%): 0,80
-;               EUR"); at a rate of 0 the text alone (e.g. "Nicht steuerbarer Innenumsatz")
+; tax rates, from a date on (YYYY-MM-DD, from 00:00 of that day until the next date):
+;   DATE_percent       rate in percent, e.g. 19 or 8.4 (with a dot); 0 = no tax
+;   DATE_text          shown under the invoice total, followed by the amount
+;                      ("davon Ust (19%): 0,80 EUR"); at a rate of 0 the text alone
 ; These apply to every payment that is not from a client account with one of the tags below.
-; Then any number of
-;   tag:        name; applies to client accounts whose comment contains "#name#" (case is
-;               ignored). If an account has several tags of the block, the one listed last wins.
-;   steuersatz: ... and text: ... as above
-; For a change, add a new block at the end and keep the old ones: every invoice uses the block
-; of its own date. A new block does not take over the tags of the previous one, list them again.
-; Before the first block, no tax is shown ("-----"). Bookings always use the rate without tag.
-; Example with a second block from 2028-07-01:
-;steuersaetze =
-;    gueltig_ab: 2027-01-01
-;    steuersatz: 0.19
-;    text: davon Ust (19%)
-;    tag: intern
-;    steuersatz: 0
-;    text: Nicht steuerbarer Innenumsatz
+;   DATE_TAG_percent   rate for client accounts whose comment contains "#TAG#" (case is
+;   DATE_TAG_text      ignored), and its text. If an account has several tags of the same date,
+;                      the one listed last in this file wins.
+; Every date needs DATE_percent and DATE_text. For a change, add a new date and keep the old
+; ones. A new date does not take over the tags of the previous one: list them again.
 ;
-;    gueltig_ab: 2028-07-01
-;    steuersatz: 0.16
-;    text: davon Ust (16%)
-;    tag: intern
-;    steuersatz: 0
-;    text: Nicht steuerbarer Innenumsatz
-;    tag: ermaessigt
-;    steuersatz: 0.084
-;    text: davon Ust (8,4%)
+; The rate is stored with each position when an invoice is stored. Later changes of this
+; section or of the comment of a client account do not change stored invoices; so do not
+; change dates that have already started. Invoices from a date on that have no stored tax
+; (stored by an older version) are an error.
 ;
-; The tax is calculated and shown per invoice, not per position: "davon Ust" below the total,
-; and an extra line "Summe" per invoice in the CSV export of invoices.
-; in which outputs the tax is shown (on/off, default: on)
+; Example with a second date from 2028-07-01:
+;2027-01-01_percent = 19
+;2027-01-01_text = davon Ust (19%)
+;2027-01-01_intern_percent = 0
+;2027-01-01_intern_text = Nicht steuerbarer Innenumsatz
+;
+;2028-07-01_percent = 16
+;2028-07-01_text = davon Ust (16%)
+;2028-07-01_intern_percent = 0
+;2028-07-01_intern_text = Nicht steuerbarer Innenumsatz
+;2028-07-01_ermaessigt_percent = 8.4
+;2028-07-01_ermaessigt_text = davon Ust (8,4%)
+;
+; The tax is shown per invoice and rate, calculated from the summed positions and rounded to
+; cents: below the total, on the receipt, and as an extra line "Summe" per invoice and rate in
+; the CSV export of invoices. The CSV also shows the stored tax of each position, with 6
+; decimal places; do not add these up, they are not rounded.
+; Bookings show the tax of their invoice.
+;
+; in which outputs of "kassenbuch.py show" and "export" the tax is shown (on/off, default: on)
 ;export_invoices = on
 ;export_book = on
 ;show_invoices = on
 ;show_bookings = on
 ;
-; optional texts for invoices before the first block (one line each, without them: "-----")
+; optional texts for invoices before the first date (one line each, without them: "-----")
 ; instead of the line "davon Ust (19%): -----" under the total, in the mail text and "show":
 ;text_no_tax_before_first_date = Keine USt, weil vor Stichtag 1.1.2027
 ; instead of "-----" in the line "Summe" of the CSV export of invoices:
