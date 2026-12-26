@@ -48,6 +48,8 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get -y install python3-qtpy python3-pyqt
 sudo python3 -m pip install -r requirements.txt
 # Dependencies only for development / Testing / Vagrant automation (dummy printserver / dummy FAUCard device)
 sudo DEBIAN_FRONTEND=noninteractive apt-get -y install psmisc socat sqlite3
+# static checks and tests with a fixed date (ci/run.sh)
+sudo DEBIAN_FRONTEND=noninteractive apt-get -y install shellcheck pyflakes3 faketime
 
 
 # ~~~~~~~~~~~~~~~~

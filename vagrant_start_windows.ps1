@@ -5,7 +5,7 @@
 #     -Headless   no VM window; only has an effect when the VM is started, not if it is
 #                 already running
 #     -NoTests    only start (and on the first run: install) the VM
-#     -UnitOnly   only the unit tests, not the checks in vagrant_checks\
+#     -UnitOnly   only the unit tests
 #
 # The first run downloads the Ubuntu box and installs everything in the VM, which takes a
 # while. Afterwards the VM is reused.
@@ -66,7 +66,7 @@ if (-not (Test-Path $magpos)) {
     Remove-Item Env:GIT_TERMINAL_PROMPT, Env:GIT_SSH_COMMAND
 }
 $interna = Join-Path (Split-Path $PSScriptRoot -Parent) "FabLabKasse-interna"
-$withInterna = Test-Path (Join-Path $interna "vagrant_checks\run.sh")
+$withInterna = Test-Path (Join-Path $interna "ci\run.sh")
 if (-not (Test-Path $interna)) {
     Write-Host "Note: ..\FabLabKasse-interna not found, its checks are skipped."
 }
@@ -96,19 +96,14 @@ try {
         vagrant upload $interna /tmp/FabLabKasse-interna-upload
     }
 
-    # restart session
-    vagrant ssh -c "sudo service nodm restart"
-
-    # run all unittest cases in all .py files inside FabLabKasse
-    vagrant ssh -c "cd FabLabKasse && python3 -m unittest discover -v"
-    $unittests = $LASTEXITCODE
-    if ($UnitOnly) { exit $unittests }
-
-    # checks that the unit tests don't cover
-    vagrant ssh -c "/home/vagrant/FabLabKasse/vagrant_checks/run_checks.sh $unittests"
+    if ($UnitOnly) {
+        vagrant ssh -c "FabLabKasse/ci/run.sh unit"
+        exit $LASTEXITCODE
+    }
+    vagrant ssh -c "FabLabKasse/ci/run.sh"
     $status = $LASTEXITCODE
     Write-Host ""
-    Write-Host "Results: vagrant-test-results\summary.txt"
+    Write-Host "Results: test-results\summary.txt"
     exit $status
 } finally {
     $env:FABLABKASSE_VAGRANT_HEADLESS = $oldHeadless

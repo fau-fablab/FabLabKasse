@@ -5,7 +5,7 @@
 #   --headless   no VM window (for machines without a desktop); only has an effect when
 #                the VM is started, not if it is already running
 #   --no-tests   only start (and on the first run: install) the VM
-#   --unit-only  only the unit tests, not the checks in vagrant_checks/
+#   --unit-only  only the unit tests
 #
 # The first run downloads the Ubuntu box and installs everything in the VM, which takes a
 # while. Afterwards the VM is reused.
@@ -75,5 +75,5 @@ case $TESTS in
 esac
 status=$?
 echo
-[ $TESTS = all ] && echo "Results: vagrant-test-results/summary.txt"
+[ $TESTS = all ] && echo "Results: test-results/summary.txt"
 exit $status

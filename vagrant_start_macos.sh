@@ -5,7 +5,7 @@
 #   --headless   no VM window; only has an effect when the VM is started, not if it is
 #                already running
 #   --no-tests   only start (and on the first run: install) the VM
-#   --unit-only  only the unit tests, not the checks in vagrant_checks/
+#   --unit-only  only the unit tests
 #
 # Only for Macs with an Intel processor: the VM (Vagrant box ubuntu/jammy64) is an x86 VM,
 # which VirtualBox cannot run on Apple Silicon (M1 and later).
@@ -82,5 +82,5 @@ case $TESTS in
 esac
 status=$?
 echo
-[ $TESTS = all ] && echo "Results: vagrant-test-results/summary.txt"
+[ $TESTS = all ] && echo "Results: test-results/summary.txt"
 exit $status

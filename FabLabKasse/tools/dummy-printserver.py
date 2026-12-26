@@ -7,6 +7,7 @@
 
 """ a cheap dummy replacement for a ESC/P network receipt printer.
 All network input from localhost:4242 is shown on standard output.
+(Another port can be given as first argument.)
 Non-ASCII characters including control commands and bitmap data are replaced
 by placeholder characters """
 from __future__ import print_function
@@ -17,7 +18,7 @@ import sys
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 host = "localhost"
-port = 4242
+port = int(sys.argv[1]) if len(sys.argv) > 1 else 4242
 sock.bind((host, port))
 sock.listen(0)
 print("\nlistening on {}:{}\n".format(host, port))

@@ -1,11 +1,11 @@
 #!/bin/bash
-# GUI start check, run inside the Vagrant VM.
+# Checks that the kiosk session starts the GUI, run inside the Vagrant VM.
 #
 # Like run_in_vagrant.sh: starts the dummy receipt printer and (if available) the FAUCard
 # emulator, restarts the graphical session, then checks that the GUI is still running after
 # a while and wrote no Python traceback to ~/.xsession-errors. Saves a screenshot.
 #
-# usage: check_gui.sh RESULTS_DIR
+# usage: check_kiosk.sh RESULTS_DIR
 # Prints lines "PASS: name | detail" / "FAIL: ..." / "SKIP: ...", exit code 1 on failure.
 
 set -u
@@ -15,8 +15,8 @@ LOG=/home/vagrant/.xsession-errors
 WAIT=60
 FAILED=0
 
-pass() { echo "PASS: GUI: $1${2:+ | $2}"; }
-fail() { echo "FAIL: GUI: $1${2:+ | $2}"; FAILED=1; }
+pass() { echo "PASS: kiosk: $1${2:+ | $2}"; }
+fail() { echo "FAIL: kiosk: $1${2:+ | $2}"; FAILED=1; }
 
 # background helpers as in run_in_vagrant.sh, stopped again at the end
 PIDS=""
