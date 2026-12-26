@@ -105,12 +105,29 @@ class OfflineCategoryTree(object):
 
         assert self.root_category_id in self.categories, "missing root category"
         cfg = scriptHelper.getConfig()
-        assert (
-            cfg.getint("payup_methods", "overpayment_product_id") in self.products
-        ), "missing product for overpayment"
-        assert (
-            cfg.getint("payup_methods", "payout_impossible_product_id") in self.products
-        ), "missing product for payout_impossible"
+        for purpose in ["overpayment", "payout_impossible"]:
+            prod_id = cfg.getint("payup_methods", f"{purpose}_product_id")
+            assert prod_id in self.products, f"missing product for {purpose}"
+            self._check_product_sold_in_cents(self.products[prod_id], purpose)
+
+    @staticmethod
+    def _check_product_sold_in_cents(product, purpose):
+        """
+        The products for overpayment and payout_impossible are added to the cart after the
+        customer has paid, with the amount of money as quantity. So they must cost 1 € per
+        unit and be available in steps of 0.01 (or finer). Otherwise the program would crash
+        after the payment. Check this at startup.
+
+        :raise ValueError: if the product is not suitable
+        """
+        rounding = Decimal(product.qty_rounding)
+        if product.price != 1 or (rounding > 0 and Decimal("0.01") % rounding != 0):
+            raise ValueError(
+                f"product {product.prod_id} '{product.name}' (used for {purpose}) must cost "
+                "1 € per unit and be sold in steps of 0.01 units, but it costs "
+                f"{product.price} € per {product.unit}, in steps of {rounding}. "
+                "Please correct the product data (price, unit)."
+            )
 
     def add_category(self, category):
         categ_id = category.categ_id

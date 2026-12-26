@@ -362,7 +362,10 @@ def _read_ust_rates(
     # {date: {tag or None: {"percent": ..., "text": ...}}}, in the order of the file
     dates: Dict[str, Dict[Optional[str], Dict[str, str]]] = {}
     for key in keys:
-        date, tag, kind = UST_RATE_KEY.fullmatch(key).groups()
+        match = UST_RATE_KEY.fullmatch(key)
+        if match is None:
+            raise ValueError(f"{error}: unknown setting '{key}'")
+        date, tag, kind = match.groups()
         dates.setdefault(date, {}).setdefault(tag, {})[kind] = key
     blocks: List[Steuerblock] = []
     for date, entries in dates.items():
@@ -904,7 +907,8 @@ class Rechnung(object):
         errors: Dict[int, ZahlungsartError] = {}
         # a single invoice: only its rows. Many: all rows at once, which is faster than
         # one query per invoice (kundenbuchung has no index on rechnung).
-        where, params = ("AND rechnung = ? ", (rechnungen[0].id,))
+        where = "AND rechnung = ? "
+        params: Tuple = (rechnungen[0].id,)
         if len(rechnungen) > 1:
             where, params = "", ()
         cur.execute(
@@ -1166,7 +1170,7 @@ class Buchung(object):
         rechnung=None,
         kommentar=None,
         id=None,
-        datum: datetime = None,
+        datum: Optional[datetime] = None,
     ):
         self.id = id
         if not datum:
