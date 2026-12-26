@@ -188,7 +188,7 @@ class MagPosLog:
         :type info: Info int
         """
         if isinstance(info, Info):
-            info = new_info.value
+            info = info.value
 
         cur.execute(
             "INSERT INTO MagPosLog (cardnumber, amount, datum, status, info, payed) VALUES (?,?,?,?,?,?)",
