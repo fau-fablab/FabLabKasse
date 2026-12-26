@@ -203,6 +203,7 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         # Read the tax rules now: invalid settings must stop the program at startup,
         # not when an invoice is stored after the customer has paid.
         Steuerregeln.setzen(Steuerregeln.from_config(cfg))
+        self._kasse.steuer_tags_pruefen()
 
         products = load_products_from_web(cfg)
         (categories, root_category_id) = load_categories_from_web(cfg)
@@ -346,8 +347,8 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
     def _store_client_payment(self, client):
         kunde = Kunde.load_from_id(client.client_id, self._kasse.cur)
         rechnung = self._rechnung_from_order_lines()
-        # the tax depends on the tags in the comment of the client account
-        rechnung.store(self._kasse.cur, kunde_kommentar=kunde.kommentar)
+        # the tax rate depends on the tax tag of the client account
+        rechnung.store(self._kasse.cur, steuer_tag=kunde.steuer_tag)
         logging.info("stored client payment in Rechnung#{0}".format(rechnung.id))
         self._store_beleg(rechnung)
 

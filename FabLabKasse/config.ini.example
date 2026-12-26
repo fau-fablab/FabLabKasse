@@ -82,15 +82,15 @@ log_file=magposlog_development.sqlite3
 ;   DATE_percent       rate in percent, e.g. 19 or 8.4 (with a dot); 0 = no tax
 ;   DATE_text          shown under the invoice total, followed by the amount
 ;                      ("davon Ust (19%): 0,80 EUR"); at a rate of 0 the text alone
-; These apply to every payment that is not from a client account with one of the tags below.
-;   DATE_TAG_percent   rate for client accounts whose comment contains "#TAG#" (case is
-;   DATE_TAG_text      ignored), and its text. If an account has several tags of the same date,
-;                      the one listed last in this file wins.
+; These apply to every payment that is not from a client account with a tax tag.
+;   DATE_TAG_percent   rate and text for client accounts with the tax tag TAG (case is
+;   DATE_TAG_text      ignored). Set the tag with "kassenbuch.py client edit" (database field
+;                      kunde.steuer_tag), it must be listed here.
 ; Every date needs DATE_percent and DATE_text. For a change, add a new date and keep the old
-; ones. A new date does not take over the tags of the previous one: list them again.
+; ones. Every tag of a date must be listed again for all later dates, otherwise it is an error.
 ;
 ; The rate is stored with each position when an invoice is stored. Later changes of this
-; section or of the comment of a client account do not change stored invoices; so do not
+; section or of the tax tag of a client account do not change stored invoices; so do not
 ; change dates that have already started. Invoices from a date on that have no stored tax
 ; (stored by an older version) are an error.
 ;
@@ -111,13 +111,16 @@ log_file=magposlog_development.sqlite3
 ; cents: below the total, on the receipt, and as an extra line "Summe" per invoice and rate in
 ; the CSV export of invoices. The CSV also shows the stored tax of each position, with 6
 ; decimal places; do not add these up, they are not rounded.
-; Bookings show the tax of their invoice.
+; Bookings show the tax of their invoice, and "show" its sum per account. Purchases on client
+; accounts have no bookings, so their tax is not in these sums.
 ;
 ; in which outputs of "kassenbuch.py show" and "export" the tax is shown (on/off, default: on)
 ;export_invoices = on
 ;export_book = on
 ;show_invoices = on
 ;show_bookings = on
+; show the tax on the printed receipt (on/off, default: on)
+;receipt = on
 ;
 ; optional texts for invoices before the first date (one line each, without them: "-----")
 ; instead of the line "davon Ust (19%): -----" under the total, in the mail text and "show":
