@@ -1,0 +1,48 @@
+Tests not run in the Vagrant VM, and why
+========================================
+
+The automated tests in the Vagrant VM (see README_Vagrant.md) cover the unit tests, the
+GUI start and FAUCard payments against the emulator. The following was left out because
+it can't be done in the Vagrant VM, or not without changing it for manual use.
+
+
+1. Check that the VM has no network access
+
+   The VM needs the network: for installing (apt, pip), for `vagrant ssh` and for manual
+   use. Cutting it off during the tests would need firewall rules on the host, which
+   differ between Linux, macOS and Windows and need admin rights.
+   Instead, the checks that could send something replace those programs by stand-ins
+   (see the checks of FabLabKasse-interna).
+
+2. A fresh VM for each test run
+
+   The VM is reused, so the tests run on whatever state it is in. A fresh VM would mean
+   reinstalling it each time (`vagrant destroy -f && vagrant up`), which takes a long
+   time. The tests clean up after themselves; if in doubt, run that command by hand.
+
+3. Testing a pull request or branch without checking it out
+
+   The VM always tests the working directory it is started from. To test a pull request,
+   check it out first (e.g. `gh pr checkout 123`).
+
+4. Several test runs at the same time
+
+   There is only one VM per checkout, and the GUI checks restart its graphical session.
+
+5. FAUCard payments without the FAUCard plugin
+
+   The plugin and its emulator are in the private repository FablabKasse_MagnaCarta.
+   Without access, check_faucard.py is skipped (SKIP in the summary) and the GUI starts
+   without the emulator.
+
+6. Macs with Apple Silicon (M1 and newer)
+
+   The Vagrant box ubuntu/jammy64 is an x86 VM, which VirtualBox can't run there.
+   vagrant_start_macos.sh stops with a message.
+
+
+Not added, because the existing unit tests already cover it:
+
+- the calculation and display of tax and payment method in kassenbuch.py
+  (FabLabKasse/test_kassenbuch.py); the checks only test that the GUI and the
+  FAUCard payment work end to end.

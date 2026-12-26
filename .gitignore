@@ -27,3 +27,6 @@ out/
 
 # optional plugin for card payment - separate git repo
 FabLabKasse/faucardPayment/magpos
+
+# results of run_unittests_in_vagrant.sh
+vagrant-test-results/
