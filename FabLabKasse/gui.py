@@ -47,6 +47,7 @@ from .UI.PaymentMethodDialogCode import PaymentMethodDialog
 from .UI.KeyboardDialogCode import KeyboardDialog
 
 from . import scriptHelper
+from .kassenbuch import MAX_POSITIONS
 
 
 if __name__ == "__main__":
@@ -618,6 +619,18 @@ class Kassenterminal(Ui_Kassenterminal, QtWidgets.QMainWindow):
             msgBox.setText(
                 "Bezahlungen über 250 Euro sind leider nicht möglich. Bitte wende "
                 + "dich an einen Betreuer, um es per Überweisung zu zahlen."
+            )
+            msgBox.exec_()
+            return
+
+        # An invoice may have at most kassenbuch.MAX_POSITIONS lines. Check this before the
+        # payment. The payment may add a few lines (rounding, overpayment).
+        max_lines = MAX_POSITIONS - 9
+        if len(self.shoppingBackend.get_order_lines()) > max_lines:
+            msgBox = QtWidgets.QMessageBox(self)
+            msgBox.setText(
+                f"Mehr als {max_lines} Zeilen in einem Einkauf sind leider nicht möglich. "
+                + "Bitte teile den Einkauf auf."
             )
             msgBox.exec_()
             return
