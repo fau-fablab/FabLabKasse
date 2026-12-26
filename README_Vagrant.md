@@ -39,15 +39,36 @@ Options (Windows: `-Headless`, `-NoTests`, `-UnitOnly`):
 
 The scripts check that Vagrant and VirtualBox are installed, point out known conflicts (KVM on Linux, Hyper-V on Windows), fetch the FAUCard plugin if you have access to the private repository `FablabKasse_MagnaCarta`, and then call `run_unittests_in_vagrant.sh`. That script can also be called directly, as before.
 
-The tests are:
+If the VM was installed before `ci/run.sh` existed, run `vagrant rsync && vagrant provision` once.
 
-1. the unit tests (`python3 -m unittest discover`), unchanged
-2. `vagrant_checks/check_gui.sh`: the kiosk session starts the GUI with dummy printer and FAUCard emulator, without tracebacks; screenshot in `gui.png`
-3. `vagrant_checks/check_faucard.py`: payments against the FAUCard emulator: successful payment, balance too low, card removed during the deduction and then cancelled. Skipped without the FAUCard plugin.
-4. the checks of the private repository FabLabKasse-interna (cron jobs, mails, backups), if it is checked out next to this repository as `../FabLabKasse-interna`. They don't send anything: mail, scp, ssh etc. are replaced by stand-ins in the VM.
+## What is tested
 
-The results are in `vagrant-test-results/` (`summary.txt` and one log per check), via the shared folder. If your setup syncs with rsync instead, they stay in the VM; the summary is also printed at the end of the output. The exit code is 0 only if everything passed.
+`ci/run.sh` runs all tests. The same script runs on GitHub for every pull request, so there is only one test suite. Single sections: `vagrant ssh -c "FabLabKasse/ci/run.sh purchases"`.
 
-The tests don't change the GUI session for manual use: they restart it, as `run_in_vagrant.sh` does, and work in temporary directories that are removed afterwards.
+| Section | Content | Vagrant | GitHub | GitHub, interna |
+|---|---|---|---|---|
+| `static` | undefined names, types in `kassenbuch.py` (mypy), shell scripts | yes | yes | yes |
+| `unit` | unit tests, doctests | yes | yes | yes |
+| `output` | regression test: complete output of `kassenbuch.py` compared with `ci/fixtures/expected/` | yes | yes | yes |
+| `purchases` | purchases in the real GUI, see below | yes | without FAUCard | yes, with a key for the plugin |
+| `kiosk` | the kiosk session starts the GUI, screenshot | yes | no | no |
+| `interna` | cron jobs, mails and backups of the private repository FabLabKasse-interna, if checked out next to this one. Nothing is sent. | yes | no | yes |
+
+The code style (black) is checked by a separate workflow on GitHub.
+
+**Purchases** (`ci/check_purchases.py`): a script clicks through the GUI like a user, chooses several articles (one costs fractions of a cent), pays, and then checks the database, `kassenbuch.py show` and `export`, and what the receipt printer got:
+
+- FAUCard: normal, cancelled early, cancelled too late, card removed, balance too low
+- cash: exact amount, a few cents too much
+- client accounts: account 1 (tax tag `fablab`), FAU-internal (`intern`), without tag
+- change of the tax rate in `config.ini`: old invoices stay the same, new ones use it
+
+They use a temporary copy of the program with a made-up product list and database, and don't need a display. A single purchase: `ci/check_purchases.py /tmp/results "cash, exact"`.
+
+**Intended changes of the output:** if `output` fails because you changed the output on purpose, run `ci/check_output.py --update` in the VM and commit the changed files in `ci/fixtures/expected/`.
+
+## Results
+
+The results are in `test-results/` (`summary.txt`, one log per section, screenshots; for failed purchases also the logs and the database), via the shared folder. If your setup syncs with rsync instead, they stay in the VM; the summary is also printed at the end of the output. On GitHub, they are attached to the run as `test-results`. The exit code is 0 only if everything passed. Skipped tests are listed as SKIP with the reason; on GitHub, an unexpected skip is a failure.
 
 What the tests can't check in Vagrant, and why, is listed in `unit_test_omitted_in_vagrant.txt`.

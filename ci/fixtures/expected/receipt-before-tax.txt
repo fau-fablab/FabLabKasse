@@ -1,0 +1,21 @@
+                Demo Shop                 
+                 Fooöüẞß                  
+                   Bar                    
+
+2019-05-02                               1
+------------------------------------------
+ANZAHL   EINHEIT               EINZELPREIS
+ARTIKEL                              PREIS
+------------------------------------------
+
+    3,00 Stück                       0,350
+Sperrholz                            1,050
+
+    2,00 Stück                       1,115
+Lack                                 2,230
+==========================================
+Gezahlt                       EUR    3,28 
+
+                Thank you!                
+           https://example.org            
+

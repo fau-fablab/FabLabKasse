@@ -1,10 +1,17 @@
-name: Unit Tests
+name: Tests
 
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [development]
+
+permissions:
+  contents: read
 
 jobs:
-  run-unittest:
+  tests:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
 
     steps:
     - uses: actions/checkout@v4
@@ -12,5 +19,18 @@ jobs:
     - name: Install dependencies
       run: ./install_debian.sh
 
-    - name: Run Unittests
-      run: ./run_unittests_locally.sh
+    - name: Run all tests
+      env:
+        # Not available here: the kiosk session (only in the Vagrant VM), the FAUCard plugin
+        # and FabLabKasse-interna (private). They run in the CI of FabLabKasse-interna and in
+        # the Vagrant VM. Any other skipped test is an error.
+        ALLOWED_SKIPS: "kiosk|FAUCard plugin not installed|FabLabKasse-interna"
+      run: ci/run.sh
+
+    - name: Store results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-results
+        path: test-results/
+        retention-days: 14

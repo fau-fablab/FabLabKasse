@@ -5,6 +5,7 @@
 # usage: ci/run.sh [SECTION...]     (default: all sections)
 #   static     undefined names (pyflakes), types in kassenbuch.py (mypy), shell scripts
 #   unit       unit tests and doctests, with the GUI files compiled
+#   output     regression test: complete output of kassenbuch.py as saved in fixtures/expected
 #   purchases  purchases in the real GUI with FAUCard emulator and dummy printer
 #   kiosk      the kiosk session (nodm) starts the GUI; only where it is installed (Vagrant)
 #   interna    cron jobs of the private repository FabLabKasse-interna, if available
@@ -23,12 +24,12 @@ set -u
 cd "$(dirname "$(readlink -f "$0")")/.." || exit 1
 RESULTS=$PWD/test-results
 INTERNA_UPLOAD=/tmp/FabLabKasse-interna-upload
-SECTIONS=${*:-static unit purchases kiosk interna}
+SECTIONS=${*:-static unit output purchases kiosk interna}
 
 for s in $SECTIONS; do
     case $s in
-        static | unit | purchases | kiosk | interna) ;;
-        *) echo "unknown section: $s" >&2; sed -n '5,10p' "$0" >&2; exit 2 ;;
+        static | unit | output | purchases | kiosk | interna) ;;
+        *) echo "unknown section: $s" >&2; sed -n '5,11p' "$0" >&2; exit 2 ;;
     esac
 done
 for c in pyflakes3 mypy shellcheck faketime socat; do
@@ -96,6 +97,8 @@ unit() {
         python3 -m doctest FabLabKasse/kassenbuch.py || status=1
     return $status
 }
+
+output() { python3 ci/check_output.py; }
 
 purchases() { python3 ci/check_purchases.py "$RESULTS"; }
 
