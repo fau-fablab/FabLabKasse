@@ -782,6 +782,7 @@ class Rechnung(object):
     Usual order: create it, :meth:`add_position` for each article, :meth:`store`, then store the
     bookings. Stored invoices are never changed.
     """
+
     __slots__ = ["id", "datum", "positionen", "_zahlungsart"]
 
     def __init__(self, id=None, datum=None):
@@ -1329,6 +1330,7 @@ class Buchung(object):
     :meth:`Kasse.buchen`. A sale is booked as +total on the account that received the money and
     -total on "Besucher". Client accounts are separate, see :class:`Kundenbuchung`.
     """
+
     __slots__ = ["id", "datum", "konto", "rechnung", "betrag", "kommentar", "_kasse"]
 
     def __init__(
