@@ -239,6 +239,13 @@ class SelectClientDialog(QtWidgets.QDialog, Ui_SelectClientDialog):
         return self.check_client_and_pin_with_gui_error(require_admin=True)
 
     def register(self):
+        """
+        create a new client account, after an admin has logged in
+
+        Asks for name, e-mail, address and comment one after the other. Every "#" is removed from
+        the comment, because "#admin#" at the start would make the new account an admin account.
+        The PIN is random and is shown at the end.
+        """
         admin = self.ask_admin_pin()
         if not admin:
             return
