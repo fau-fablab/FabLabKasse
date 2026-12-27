@@ -301,9 +301,8 @@ class SelectClientDialog(QtWidgets.QDialog, Ui_SelectClientDialog):
             msgBox.setText("abgebrochen.")
             msgBox.exec_()
             return
-        comment.replace(
-            "#", ""
-        )  # remove special characters used for admin-check in legacy_offline_kassenbuch.py
+        # remove special characters used for admin-check in legacy_offline_kassenbuch.py
+        comment = comment.replace("#", "")
         comment = (
             comment
             + ";  registered by "
