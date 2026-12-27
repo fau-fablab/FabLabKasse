@@ -231,8 +231,8 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
             debt_limit = k.schuldengrenze
             if debt_limit < 0:
                 debt_limit = Decimal("Infinity")
-            if k.pin != "0000":
-                # do not add client when pin is 0000 (client disabled)
+            if not k.deaktiviert:
+                # do not add disabled clients
                 # payment will also be prevented by the check in AbstractOfflineShoppingBackend -> Client.check_pin
                 clients[k.id] = Client(
                     client_id=k.id,

@@ -1412,7 +1412,8 @@ class Kasse(object):
             /* client accounts */
             id INTEGER PRIMARY KEY AUTOINCREMENT, /* client number */
             name UNIQUE NOT NULL,
-            pin, /* 4 digits, 0000 = account disabled */
+            pin, /* 4 digits as text. With a minus in front (-1234), the account is
+                    deactivated and keeps its PIN. 0000 = deactivated without a PIN */
             schuldengrenze, /* highest debt in EUR, -1 = unlimited */
             email,
             telefon,
@@ -1818,6 +1819,36 @@ class Kunde(object):
 
         self.buchungen = []
 
+    @property
+    def deaktiviert(self) -> bool:
+        """
+        True if the account is deactivated: it cannot be used for payments in the GUI.
+
+        This is stored in :attr:`pin`: a minus in front of the PIN ("-1234") means
+        deactivated. "0000" also means deactivated, but there is no PIN to go back to.
+        """
+        return str(self.pin).startswith("-") or str(self.pin) == "0000"
+
+    @property
+    def pin_ohne_vorzeichen(self) -> str:
+        """the PIN without the minus of a deactivated account"""
+        return str(self.pin).lstrip("-")
+
+    def deaktivieren(self) -> None:
+        """deactivate the account, keep the PIN; no effect if already deactivated"""
+        if not self.deaktiviert:
+            self.pin = f"-{self.pin}"
+
+    def aktivieren(self) -> None:
+        """
+        reactivate the account with its old PIN; no effect if it is active
+
+        :raise ValueError: if the account has no PIN (0000)
+        """
+        if self.pin_ohne_vorzeichen == "0000":
+            raise ValueError("account has no PIN")
+        self.pin = self.pin_ohne_vorzeichen
+
     @classmethod
     def load_from_id(cls, id, cur):
         cur.execute(
@@ -1950,7 +1981,8 @@ class Kunde(object):
     Adresse:        {adresse}
     Kommentar:      {kommentar}
     Steuer-Tag:     {steuer_tag}
-    PIN:            {pin}""".format(
+    PIN:            {pin}
+    Status:         {status}""".format(
             id=self.id,
             name=self.name,
             schuldengrenze=self.schuldengrenze,
@@ -1959,7 +1991,8 @@ class Kunde(object):
             adresse=self.adresse,
             kommentar=self.kommentar,
             steuer_tag=self.steuer_tag or "-",
-            pin=self.pin,
+            pin=self.pin_ohne_vorzeichen,
+            status="deaktiviert" if self.deaktiviert else "aktiv",
         )
 
         if short:
@@ -2406,6 +2439,12 @@ def parse_args(argv=sys.argv[1:]):
         default=False,
         help="Removes all clients with exactly zero balance.",
     )
+    parser_client_list.add_argument(
+        "--active-only",
+        action="store_true",
+        default=False,
+        help="Removes all deactivated clients.",
+    )
     # client edit
     parser_client_edit = client_subparsers.add_parser(
         "edit",
@@ -2421,9 +2460,20 @@ def parse_args(argv=sys.argv[1:]):
     # client disable
     parser_client_disable = client_subparsers.add_parser(
         "disable",
-        help="Disable an existing client",
+        help="Disable an existing client (keeps the PIN, undo with 'client enable')",
     )
     parser_client_disable.add_argument(
+        "client",
+        action="store",
+        type=argparse_parse_client,
+        help="The name or id of the client",
+    ).completer = client_argcomplete
+    # client enable
+    parser_client_enable = client_subparsers.add_parser(
+        "enable",
+        help="Enable a disabled client again, with its old PIN",
+    )
+    parser_client_enable.add_argument(
         "client",
         action="store",
         type=argparse_parse_client,
@@ -2800,12 +2850,38 @@ def main():
                 )
             )
 
-            default = kunde.pin if edit else None
+            old_pin = kunde.pin_ohne_vorzeichen if edit else None
+
+            def check_pin_not_lost(pin):
+                """Check function for fetch_input; 0000 would discard an existing PIN"""
+                if pin == "0000" and edit and old_pin != "0000":
+                    print(
+                        "[!] 0000 ist keine gültige PIN. Konto deaktivieren: "
+                        + f"kassenbuch.py client disable {kunde.id}",
+                        file=sys.stderr,
+                    )
+                    return False
+                return True
+
+            # a deactivated account stays deactivated, except if it had no PIN until now
+            keep_disabled = edit and kunde.deaktiviert and old_pin != "0000"
+            if keep_disabled:
+                print(
+                    "[i] Konto ist deaktiviert und bleibt es. Aktivieren: "
+                    + f"kassenbuch.py client enable {kunde.id}"
+                )
             kunde.pin = fetch_input(
-                explanation="PIN (4 Ziffern, 0000: deaktiviert)",
-                default_input=default,
+                explanation=(
+                    "PIN (4 Ziffern)"
+                    if edit and old_pin != "0000"
+                    else "PIN (4 Ziffern, 0000: deaktiviert)"
+                ),
+                default_input=old_pin,
                 allowed_regexp=r"^[0-9]{4}$",
+                extra_checks=check_pin_not_lost,
             )
+            if keep_disabled:
+                kunde.deaktivieren()
 
             # Schuldengrenze
             def check_number_decimal(n):
@@ -2938,7 +3014,7 @@ def main():
 
         elif args.client_action == "disable":
 
-            kunde.pin = "0000"
+            kunde.deaktivieren()
             kunde.store(k.cur)
 
             k.con.commit()
@@ -2951,12 +3027,32 @@ def main():
                 + " EUR"
             )
 
+        elif args.client_action == "enable":
+
+            try:
+                kunde.aktivieren()
+            except ValueError:
+                print(
+                    "[!] Das Konto hat keine PIN (0000). Neue PIN vergeben, dann ist es "
+                    + f"wieder aktiv: kassenbuch.py client edit {kunde.id}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            kunde.store(k.cur)
+
+            k.con.commit()
+
+            print(
+                f"[i] Kundenkonto {kunde.id} aktiv. Kontostand: "
+                + f"{moneyfmt(kunde.summe)} EUR"
+            )
+
         elif args.client_action == "list":
 
             print(
                 """
-KdNr|                     Name|  Kontostand|  Grenze| Letzte Zahlung | Letzte Buchung |
-----+-------------------------+------------+--------+----------------+----------------+"""
+KdNr|                     Name|  Kontostand|  Grenze| Letzte Zahlung | Letzte Buchung | Status      |
+----+-------------------------+------------+--------+----------------+----------------+-------------+"""
             )
 
             for k in k.kunden:
@@ -2982,6 +3078,8 @@ KdNr|                     Name|  Kontostand|  Grenze| Letzte Zahlung | Letzte Bu
                     skip = False
                 if args.remove_zeros and abs(k.summe) < 0.005:
                     skip = True
+                if args.active_only and k.deaktiviert:
+                    skip = True
                 if skip:
                     continue
 
@@ -2995,13 +3093,14 @@ KdNr|                     Name|  Kontostand|  Grenze| Letzte Zahlung | Letzte Bu
                     last_charge = last_charge[0].strftime("%Y-%m-%d")
 
                 print(
-                    "{0:>4}|{1:>25}|{2:>8} EUR|{3:>8}| {4:>14} | {5:>14}".format(
+                    "{0:>4}|{1:>25}|{2:>8} EUR|{3:>8}| {4:>14} | {5:>14} | {6:<11} |".format(
                         k.id,
                         k.name,
                         moneyfmt(k.summe),
                         moneyfmt(k.schuldengrenze),
                         last_payment,
                         last_charge,
+                        "deaktiviert" if k.deaktiviert else "aktiv",
                     )
                 )
     elif args.action is None:

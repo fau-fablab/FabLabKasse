@@ -463,7 +463,8 @@ class Client(AbstractClient):
         self._admin = is_admin
 
     def test_pin(self, pin):
-        return self._pin == pin and not pin == "0000"
+        # disabled accounts: PIN 0000 or with a minus in front, see kassenbuch.Kunde
+        return self._pin == pin and pin != "0000" and not pin.startswith("-")
 
     def get_debt(self):
         return self._debt
