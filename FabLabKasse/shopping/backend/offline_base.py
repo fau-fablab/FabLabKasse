@@ -86,6 +86,15 @@ class OfflineCategoryTree(object):
         products=None,
         generate_root_category=True,
     ):
+        """
+        :param root_category_id: id of the category that contains all others
+        :param categories: list of Category
+        :param products: list of Product
+        :param generate_root_category: add the root category; False if it is in categories
+        :raise AssertionError: if the root category or one of the products for overpayment and
+            payout_impossible (see config.ini) is missing
+        :raise ValueError: see :meth:`_check_product_sold_in_cents`
+        """
         if categories is None:
             categories = []
         if products is None:
@@ -119,6 +128,9 @@ class OfflineCategoryTree(object):
         after the payment. Check this at startup.
 
         :raise ValueError: if the product is not suitable
+
+        :param product: the Product to check
+        :param purpose: "overpayment" or "payout_impossible", for the error message
         """
         rounding = Decimal(product.qty_rounding)
         if product.price != 1 or (rounding > 0 and Decimal("0.01") % rounding != 0):

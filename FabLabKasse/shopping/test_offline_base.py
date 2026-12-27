@@ -12,6 +12,14 @@ from FabLabKasse.shopping.backend.offline_base import OfflineCategoryTree, Order
 
 
 def product(prod_id=1, price="1", rounding="0.01", unit="Euro"):
+    """
+    a Product with made-up name
+
+    :param prod_id: product number
+    :param price: price per unit in EUR, as str
+    :param rounding: smallest step of the quantity, as str; "0": any quantity
+    :param unit: name of the unit
+    """
     return Product(
         prod_id=prod_id,
         name=f"Artikel {prod_id}",
@@ -27,6 +35,11 @@ class SpecialProductsTest(unittest.TestCase):
     """products for overpayment (9999) and payout_impossible (9994), checked at startup"""
 
     def tree(self, *products):
+        """
+        create the product tree, as at the start of the program
+
+        :param products: all products of the tree
+        """
         cfg = ConfigParser()
         cfg["payup_methods"] = {
             "overpayment_product_id": "9999",
@@ -44,6 +57,7 @@ class SpecialProductsTest(unittest.TestCase):
             )
 
     def test_valid(self):
+        """any step that divides 0.01 is allowed, also no rounding at all"""
         for rounding in ["0", "0.01", "0.001", "0.005"]:
             with self.subTest(rounding):
                 self.tree(product(9999, rounding=rounding), product(9994))
@@ -56,10 +70,14 @@ class SpecialProductsTest(unittest.TestCase):
             self.tree(product(9999), product(9994, rounding="0.02"))
 
     def test_wrong_price(self):
+        """
+        the price must be 1 EUR per unit, because the quantity is an amount of money
+        """
         with self.assertRaisesRegex(ValueError, "costs 2 €"):
             self.tree(product(9999, price="2"), product(9994))
 
     def test_missing(self):
+        """both products must exist"""
         with self.assertRaisesRegex(AssertionError, "missing product for overpayment"):
             self.tree(product(9994))
 
@@ -68,6 +86,7 @@ class OrderTest(unittest.TestCase):
     """quantities and sums of the cart"""
 
     def test_quantity_rounded_up(self):
+        """the quantity is rounded up to the next step of the product"""
         order = Order()
         order.add_order_line(product(rounding="1"), Decimal("1.2"))
         self.assertEqual(order.get_order_lines()[0].qty, 2)
