@@ -955,7 +955,11 @@ class UstTestCase(unittest.TestCase):
         return Kunde.load_from_id(self.kunde_id, self.kasse.cur)
 
     def set_pin(self, pin):
-        """set the PIN of the test client as stored in the database"""
+        """
+        set the PIN of the test client directly, as when the database is edited by hand
+
+        :param pin: value to store, may be invalid
+        """
         kunde = self.kunde_neu_laden()
         kunde.pin = pin
         kunde.store(self.kasse.cur)
@@ -1002,7 +1006,11 @@ class UstTestCase(unittest.TestCase):
     ]
 
     def test_invalid_pin(self):
-        """accounts with an invalid PIN are deactivated and cannot be enabled"""
+        """
+        accounts with an invalid PIN are deactivated and cannot be enabled
+
+        Tests the values in INVALID_PINS. They are never corrected or changed.
+        """
         cfg = self.ust_config()
         client = str(self.kunde_id)
         for pin in self.INVALID_PINS:
@@ -1032,6 +1040,7 @@ class UstTestCase(unittest.TestCase):
         self.kasse.con.commit()
 
         def rows():
+            """everything stored about clients and invoices"""
             tables = ["kunde", "kundenbuchung", "rechnung", "position"]
             return [
                 self.kasse.cur.execute(f"SELECT * FROM {t}").fetchall() for t in tables
@@ -1063,7 +1072,12 @@ class UstTestCase(unittest.TestCase):
         self.assertEqual(self.kunde_neu_laden().pin, "0000")
 
     def test_client_edit_pin(self):
-        """client edit keeps the status and does not discard the PIN"""
+        """
+        client edit keeps the status and does not discard the PIN
+
+        Each case: PIN stored before, answers to the question for the PIN (invalid ones are asked
+        again), PIN stored afterwards.
+        """
         cfg = self.ust_config(
             **{"2027-01-01_intern_percent": "0", "2027-01-01_intern_text": "keine"}
         )
@@ -1086,6 +1100,11 @@ class UstTestCase(unittest.TestCase):
                 remaining = list(answers)
 
                 def fake_input(question):
+                    """
+                    replaces input(): answers the questions of "client edit"
+
+                    :param question: text of the question; "" as answer keeps the old value
+                    """
                     if question.startswith("PIN"):
                         return remaining.pop(0)
                     return "a@example.invalid" if "mail" in question.lower() else ""

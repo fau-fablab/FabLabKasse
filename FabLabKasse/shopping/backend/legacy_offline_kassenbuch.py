@@ -238,6 +238,11 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         )
 
     def list_clients(self):
+        """
+        client accounts that can pay in the GUI; deactivated accounts are left out
+
+        :return: {client number: Client}
+        """
         clients = {}
         for k in self._kasse.kunden:
             debt_limit = k.schuldengrenze

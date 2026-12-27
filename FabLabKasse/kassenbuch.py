@@ -2039,7 +2039,8 @@ class Kunde(object):
     ):
         """
         :param name: unique name of the account
-        :param pin: 4 digits as text; "0000": the account is disabled
+        :param pin: 4 digits as text; with a minus in front or "0000", the account is deactivated,
+            see :attr:`deaktiviert`
         :param schuldengrenze: highest debt in EUR (Decimal), -1: unlimited
         :param email: e-mail address
         :param telefon: phone number
@@ -2072,17 +2073,28 @@ class Kunde(object):
 
         Only exactly four digits are active. Everything else, e.g. a typo from editing the
         database by hand (" -1234"), counts as deactivated.
+
+        Manual bookings ("kassenbuch.py client charge" and "payup") are still possible, e.g. to
+        settle the balance.
         """
         return not re.fullmatch("[0-9]{4}", str(self.pin)) or str(self.pin) == "0000"
 
     @property
     def pin_ohne_vorzeichen(self) -> Optional[str]:
-        """the PIN without the minus of a deactivated account; None if it is invalid"""
+        """
+        the PIN without the minus of a deactivated account
+
+        :return: 4 digits, "0000" if the account has no PIN, None if the stored PIN is invalid
+        """
         match = re.fullmatch("-?([0-9]{4})", str(self.pin))
         return match.group(1) if match else None
 
     def deaktivieren(self) -> None:
-        """deactivate the account, keep the PIN; no effect if already deactivated"""
+        """
+        deactivate the account, keep the PIN; no effect if already deactivated
+
+        This only changes the object, see :meth:`store`.
+        """
         if not self.deaktiviert:
             self.pin = f"-{self.pin}"
 
@@ -2091,6 +2103,8 @@ class Kunde(object):
         reactivate the account with its old PIN; no effect if it is active
 
         :raise ValueError: if the account has no PIN (0000) or an invalid one
+
+        This only changes the object, see :meth:`store`.
         """
         pin = self.pin_ohne_vorzeichen
         if pin is None or pin == "0000":
@@ -2254,7 +2268,10 @@ class Kunde(object):
 
     def to_string(self, short=False, cur=None):
         """
-        the account as text, as in "kassenbuch.py client show"; this includes the PIN
+        the account as text, as in "kassenbuch.py client show"
+
+        This includes the PIN, without the minus of a deactivated account, and the status. An
+        invalid PIN is shown in quotes, so that spaces are visible.
 
         :param short: True: only the data of the account; False: also its bookings
         :param cur: sqlite cursor; if given (and not short), the invoices of the bookings are
@@ -2534,6 +2551,8 @@ def receipt_argcomplete(prefix, **kwargs):
 def parse_args(argv=sys.argv[1:]):
     """
     Parse arguments
+
+    :param argv: list of arguments without the program name
     :return: the parse arguments as object (see argparse doc)
     :rtype: object
     """
@@ -3154,7 +3173,12 @@ def main():
             old_pin = kunde.pin_ohne_vorzeichen if edit else None
 
             def check_pin_not_lost(pin):
-                """Check function for fetch_input; 0000 would discard an existing PIN"""
+                """
+                Check function for fetch_input; refuses 0000 if it would discard an existing PIN
+
+                :param pin: the input, 4 digits
+                :rtype: bool
+                """
                 if pin == "0000" and edit and old_pin != "0000":
                     print(
                         "[!] 0000 ist keine gültige PIN. Konto deaktivieren: "
