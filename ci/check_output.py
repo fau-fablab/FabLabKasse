@@ -56,7 +56,14 @@ COMMANDS = {
 
 
 def make_database(path: Path, cfg) -> None:
-    """fixtures/old_database.sql (invoices 1, 2 without tax) and invoices with tax"""
+    """
+    fixtures/old_database.sql (invoices 1, 2 without tax) and invoices with tax
+
+    The data must stay the same: fixtures/expected/ contains the output for exactly these sales.
+
+    :param path: database file, must not exist yet
+    :param cfg: configuration with the tax rates in UST
+    """
     from FabLabKasse.kassenbuch import Buchung, Kasse, Kunde, Rechnung, Steuerregeln
 
     con = sqlite3.connect(path)
@@ -67,6 +74,14 @@ def make_database(path: Path, cfg) -> None:
     kasse.cur.execute("UPDATE kunde SET steuer_tag = 'intern' WHERE id = 2")
 
     def sale(date, positions, account=None, client=None):
+        """
+        store a sale like the GUI does
+
+        :param date: date and time of the sale
+        :param positions: [(product number, article, price, quantity, unit)]
+        :param account: account that received the money; None if client is given
+        :param client: number of the client account that pays
+        """
         rechnung = Rechnung(datum=date)
         for ref, article, price, quantity, unit in positions:
             rechnung.add_position(
@@ -112,6 +127,11 @@ def make_database(path: Path, cfg) -> None:
 
 
 def main() -> int:
+    """
+    compare (or with --update: save) the output of all COMMANDS
+
+    :return: exit code, 1 if an output differs
+    """
     update = sys.argv[1:] == ["--update"]
     cfg = RawConfigParser()
     cfg.read(APP / "config.ini.example", encoding="utf-8")

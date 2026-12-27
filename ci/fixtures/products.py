@@ -17,7 +17,13 @@ CATEGORIES = [(1, "Alle Produkte", False), (10, "Material", 1), (11, "Chemie", 1
 
 
 def write(directory: Path, overpayment_step: float = 0.01) -> None:
-    """write products.json and categories.json"""
+    """
+    write products.json and categories.json
+
+    :param directory: where to write the files
+    :param overpayment_step: smallest step of the quantity of article 9999. It must be possible
+        to buy it in cents; another value is used to test that the program refuses it.
+    """
     products = {
         code: {
             "code": code,

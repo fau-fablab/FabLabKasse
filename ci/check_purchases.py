@@ -116,6 +116,14 @@ failed = False
 
 
 def report(ok: bool, name: str, detail: str = "") -> bool:
+    """
+    print the result of a check and remember failures for the exit code
+
+    :param ok: whether the check passed
+    :param name: name of the check
+    :param detail: reason or further information, is printed in one line
+    :return: ok
+    """
     global failed
     failed |= not ok
     detail = " ".join(str(detail).split())
@@ -128,13 +136,26 @@ def report(ok: bool, name: str, detail: str = "") -> bool:
 
 
 def euro(amount: Decimal) -> str:
+    """
+    amount as shown by the program, e.g. "6,05"
+    """
     return f"{amount:.2f}".replace(".", ",")
 
 
 class Kasse:
-    """temporary Kasse: configuration, database, printer, card reader"""
+    """
+    temporary Kasse: configuration, database, printer, card reader
+
+    Attributes: dir (directory with the copied program and config.ini), db (database), maglog
+    (database of the card reader log), printed (what the printer got), shots (screenshots).
+    """
 
     def __init__(self, workdir: Path):
+        """
+        copy the program, create its data and start the dummy printer
+
+        :param workdir: empty directory; the caller deletes it and stops self.printer at the end
+        """
         # a copy, because kassenbuch.py always uses the config.ini next to it
         shutil.copytree(
             REPO,
@@ -191,6 +212,11 @@ class Kasse:
         )
 
     def write_config(self, percent: str) -> None:
+        """
+        write config.ini: the example with the data of this test
+
+        :param percent: tax rate without tag, e.g. "19"
+        """
         cfg = RawConfigParser()
         cfg.read(APP / "config.ini.example", encoding="utf-8")
         cfg["general"].update(db_file=str(self.db), receipt="yes")
@@ -223,6 +249,7 @@ class Kasse:
             cfg.write(f)
 
     def query(self, sql: str, *args) -> list:
+        """run an SQL query on the database, returns all rows"""
         con = sqlite3.connect(self.db)
         try:
             return con.execute(sql, args).fetchall()
@@ -230,12 +257,18 @@ class Kasse:
             con.close()
 
     def content(self) -> dict:
-        """everything stored about sales"""
+        """everything stored about sales: {table: rows}"""
         tables = ["rechnung", "position", "buchung", "kundenbuchung", "beleg"]
         return {t: self.query(f"SELECT * FROM {t} ORDER BY id") for t in tables}
 
     def kassenbuch(self, *args) -> str:
-        """run kassenbuch.py like on the command line"""
+        """
+        run kassenbuch.py like on the command line
+
+        :param args: command line arguments
+        :return: its output
+        :raise RuntimeError: if it fails
+        """
         proc = subprocess.run(
             [sys.executable, "kassenbuch.py", *args],
             cwd=self.dir,
@@ -257,6 +290,12 @@ class Kasse:
         return {int(b.split()[0]): b.strip() for b in blocks}
 
     def start_emulator(self, card_removed: bool) -> subprocess.Popen:
+        """
+        start the emulator of the FAUCard reader and wait until it is ready
+
+        :param card_removed: every deduction fails, as if the card was removed too early
+        :return: the process, to be stopped with stop_group()
+        """
         directory = self.dir / "emulator"
         shutil.rmtree(directory, ignore_errors=True)
         shutil.copytree(EMULATOR, directory)
@@ -283,7 +322,14 @@ class Kasse:
         raise RuntimeError("emulator did not create its serial device")
 
     def gui(self, scenario: dict) -> subprocess.CompletedProcess:
-        """one purchase in the GUI"""
+        """
+        one purchase in the GUI
+
+        :param scenario: see gui_driver.py; missing values: cart = CART, its total, and that the
+            purchase is completed
+        :return: the finished process of gui_driver.py; its output lists the steps
+        :raise subprocess.TimeoutExpired: if it takes much too long
+        """
         scenario = dict(
             dict(cart=CART, total=f"{euro(TOTAL)} €", expect="done"),
             emulator_log=str(self.dir / "emulator.log"),
@@ -308,6 +354,11 @@ class Kasse:
 
 
 def stop_group(proc: subprocess.Popen) -> None:
+    """
+    stop a process and all processes it started
+
+    :param proc: started with start_new_session=True
+    """
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -316,7 +367,11 @@ def stop_group(proc: subprocess.Popen) -> None:
 
 
 def card_log(kasse: Kasse) -> tuple:
-    """(status, old balance, new balance) of the last FAUCard payment"""
+    """
+    the last FAUCard payment in the log of the card reader
+
+    :return: (status, old balance, new balance), balances in cents
+    """
     con = sqlite3.connect(kasse.maglog)
     try:
         return con.execute(
@@ -327,10 +382,19 @@ def card_log(kasse: Kasse) -> tuple:
 
 
 def check_sale(kasse: Kasse, before: dict, scenario: dict, expected: dict) -> list:
-    """compare the database, kassenbuch.py and the printer with the expectation"""
+    """
+    compare the database, kassenbuch.py and the printer with the expectation
+
+    :param before: Kasse.content() before the purchase
+    :param scenario: see gui_driver.py
+    :param expected: "paid_with" (account) or "client" (number); optional: "total" and
+        "donation" (Decimal), "tax" (text, percent), "tag" (tax tag). Default: TOTAL, NORMAL.
+    :return: list of differences, [] if everything is as expected
+    """
     errors = []
 
     def expect(what, actual, wanted):
+        """add an error if the actual value is not the wanted one"""
         if actual != wanted:
             errors.append(f"{what}: {actual!r} instead of {wanted!r}")
 
@@ -426,6 +490,18 @@ def check_sale(kasse: Kasse, before: dict, scenario: dict, expected: dict) -> li
 
 
 def purchase(kasse: Kasse, name: str, scenario: dict, expected, results: Path) -> bool:
+    """
+    do one purchase in the GUI, check everything and report the result
+
+    The steps are written to the results. After a failure, also the screenshots, logs and
+    databases.
+
+    :param name: name of the check
+    :param scenario: see gui_driver.py
+    :param expected: see check_sale(); None: nothing may be stored or deducted
+    :param results: directory for the results
+    :return: whether everything was as expected
+    """
     before = kasse.content()
     kasse.paper_before = len(kasse.printed.read_text(errors="replace"))
     for f in kasse.shots.iterdir():
@@ -474,7 +550,13 @@ def purchase(kasse: Kasse, name: str, scenario: dict, expected, results: Path) -
 
 
 def changes(old: dict, new: dict) -> str:
-    """differences between the old invoices and their text now"""
+    """
+    differences between the old invoices and their text now
+
+    :param old: {number: text}, see Kasse.invoices_shown()
+    :param new: the same, later; invoices that are only in new are ignored
+    :return: description, "" if there are none
+    """
     return "; ".join(
         f"invoice {n}: '{a}' -> '{b}'"
         for n in old
@@ -484,7 +566,11 @@ def changes(old: dict, new: dict) -> str:
 
 
 def check_rate_change(kasse: Kasse, results: Path) -> None:
-    """new rate in config.ini: only affects new invoices"""
+    """
+    new rate in config.ini: only affects new invoices
+
+    :param results: directory for the results
+    """
     stored, shown = kasse.content(), kasse.invoices_shown()
     kasse.write_config("16")
     diff = changes(shown, kasse.invoices_shown())
@@ -529,6 +615,11 @@ def check_wrong_unit(kasse: Kasse) -> None:
 
 
 def main() -> int:
+    """
+    convert the old database, then run all checks (or only those given as arguments)
+
+    :return: exit code, 1 if a check failed
+    """
     results = Path(sys.argv[1]).resolve()
     results.mkdir(parents=True, exist_ok=True)
     only = sys.argv[2:]

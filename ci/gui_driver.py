@@ -41,11 +41,25 @@ PAYMENT_TIMEOUT = 120
 
 
 class Failed(Exception):
+    """the GUI does not behave as expected; the text says what was wrong"""
     pass
 
 
 class Driver:
+    """
+    Performs the steps of a scenario in the running GUI.
+
+    The steps are generators: run() and the methods it calls yield a condition, see until(), and
+    continue when it is met. tick() checks this regularly from a timer. So the GUI is never
+    blocked, and the steps also continue while a dialog is open.
+    """
+
     def __init__(self, scenario):
+        """
+        start the timer
+
+        :param scenario: dict, see the description at the top of this file
+        """
         self.s = scenario
         self.start = time.monotonic()
         self.steps = self.run()
@@ -80,6 +94,11 @@ class Driver:
             self.end(1)
 
     def end(self, code):
+        """
+        end the program at once
+
+        :param code: exit code; if it is not 0, a screenshot is stored
+        """
         self.timer.stop()
         if code:
             self.screenshot("failed")
@@ -88,9 +107,15 @@ class Driver:
         os._exit(code)
 
     def log(self, text):
+        """print a step with the time since the start"""
         print(f"{time.monotonic() - self.start:6.1f}s {text}", flush=True)
 
     def check_crash(self):
+        """
+        look for the message box that the program shows after an unhandled exception
+
+        :raise Failed: if it is open, with the exception
+        """
         box = QtWidgets.QApplication.activeModalWidget()
         if (
             isinstance(box, QtWidgets.QMessageBox)
@@ -99,12 +124,24 @@ class Driver:
             raise Failed("the program crashed:\n" + box.detailedText())
 
     def screenshot(self, name):
+        """
+        store a picture of each visible window
+
+        :param name: start of the file names
+        """
         for i, w in enumerate(QtWidgets.QApplication.topLevelWidgets()):
             if w.isVisible():
                 w.grab().save(f"screenshots/{name}-{i}-{type(w).__name__}.png")
 
     @staticmethod
     def until(check, what, timeout=STEP_TIMEOUT):
+        """
+        condition for "yield": wait until it is met
+
+        :param check: function without arguments, true when the condition is met
+        :param what: description for the error message
+        :param timeout: seconds after which this counts as failure
+        """
         return check, time.monotonic() + timeout, what
 
     # --------------------------------------------------------- user actions
@@ -118,10 +155,18 @@ class Driver:
         )
 
     def click(self, widget, what, pos=None):
+        """
+        wait until a widget can be clicked, then click on it
+
+        :param widget: the widget
+        :param what: description for the error message
+        :param pos: position inside the widget; None: the center
+        """
         yield self.until(lambda: self.usable(widget), f"{what} can be clicked")
         done = []
 
         def mouse_click():
+            """only returns when a dialog opened by the click is closed"""
             done.append(True)
             args = [] if pos is None else [QtCore.Qt.NoModifier, pos]
             QtTest.QTest.mouseClick(widget, QtCore.Qt.LeftButton, *args)
@@ -130,9 +175,16 @@ class Driver:
         yield self.until(lambda: done, f"click on {what}")
 
     def click_item(self, view, column, text):
-        """click on the row of a list or table that contains text"""
+        """
+        click on the row of a list or table that contains text, scroll there if necessary
+
+        :param view: the list or table
+        :param column: number of the column to search
+        :param text: complete text of the cell
+        """
 
         def find():
+            """current position of the text in the model, None if it is not there"""
             model = view.model()
             for row in range(model.rowCount() if model else 0):
                 index = model.index(row, column)
@@ -148,15 +200,28 @@ class Driver:
         yield from self.click(view.viewport(), text, view.visualRect(find()).center())
 
     def type_number(self, window, text, comma):
-        """type on the number pad of a window"""
+        """
+        type on the number pad of a window
+
+        :param window: the window with the keys
+        :param text: digits, may contain a comma
+        :param comma: name of the key for the comma in this window; None if there is none
+        """
         for c in text:
             name = comma if c == "," else f"pushButton_{c}"
             yield from self.click(getattr(window, name), f"key '{c}'")
 
     def dialog(self, name, timeout=STEP_TIMEOUT):
-        """wait for a dialog (class name), returns it"""
+        """
+        wait for a dialog
+
+        :param name: name of its class
+        :param timeout: see until()
+        :return: the dialog
+        """
 
         def current():
+            """class name of the dialog that is open"""
             return type(QtWidgets.QApplication.activeModalWidget()).__name__
 
         yield self.until(lambda: current() == name, f"dialog {name}", timeout)
@@ -164,7 +229,13 @@ class Driver:
         return QtWidgets.QApplication.activeModalWidget()
 
     def message(self, text, button):
-        """wait for a message box containing text and answer it"""
+        """
+        wait for a message box and answer it
+
+        :param text: text that must be part of the message
+        :param button: button to click, e.g. QMessageBox.Ok
+        :raise Failed: if the message is a different one
+        """
         box = yield from self.dialog("QMessageBox")
         if text not in box.text():
             raise Failed(f"expected a message with '{text}', got '{box.text()}'")
@@ -173,12 +244,18 @@ class Driver:
 
     # --------------------------------------------------------- the purchase
     def main_window(self):
+        """the main window, None if it is not open yet"""
         for w in QtWidgets.QApplication.topLevelWidgets():
             if type(w).__name__ == "Kassenterminal" and w.isVisible():
                 return w
         return None
 
     def run(self):
+        """
+        the whole purchase: fill the cart, check the total, pay, check the cart afterwards
+
+        :raise Failed: if anything is not as given in the scenario
+        """
         s = self.s
         yield self.until(self.main_window, "main window")
         self.win = win = self.main_window()
@@ -231,6 +308,7 @@ class Driver:
         self.log(f"end, cart: {self.cart()}")
 
     def cart(self):
+        """the table with the cart: the first three columns of each row, as shown"""
         model = self.win.table_order.model()
         return [
             [str(model.index(row, col).data()) for col in (0, 1, 2)]
@@ -238,6 +316,13 @@ class Driver:
         ]
 
     def add_article(self, code, quantity, how):
+        """
+        put an article in the cart and enter its quantity
+
+        :param code: product number (how = "plu") or [category, article] (how = "click")
+        :param quantity: as typed, e.g. "0,12"
+        :param how: "plu" or "click"
+        """
         win = self.win
         rows = win.table_order.model().rowCount()
         if how == "click":
@@ -259,6 +344,7 @@ class Driver:
         yield from self.click(win.pushButton_OK, "OK")
 
     def pay_cash(self):
+        """enter the paid amount in the dialog for cash"""
         dialog = yield from self.dialog("PayupManualDialog")
         yield from self.type_number(dialog, self.s["paid"], "pushButton_comma")
         yield self.until(
@@ -268,6 +354,7 @@ class Driver:
         yield from self.click(dialog.pushButton_done, "Fertig")
 
     def pay_client(self):
+        """enter client number and PIN, confirm the payment and the new balance"""
         dialog = yield from self.dialog("SelectClientDialog")
         yield from self.click(dialog.lineEdit_client, "Kundennummer")
         yield from self.type_number(dialog, self.s["client"], None)
@@ -283,6 +370,11 @@ class Driver:
         yield from self.message("Dein neuer Kontostand", QtWidgets.QMessageBox.Ok)
 
     def pay_faucard(self):
+        """
+        wait for the card payment, or cancel it at the time given in the scenario
+
+        The emulator acts as the card reader. The dialog closes by itself.
+        """
         dialog = yield from self.dialog("FAUcardPaymentDialog")
         shown = []
 
@@ -297,6 +389,7 @@ class Driver:
             return text
 
         def emulator_got(command):
+            """whether the card reader received this command"""
             status()
             return command in Path(self.s["emulator_log"]).read_text(errors="replace")
 
@@ -330,6 +423,7 @@ class Driver:
 
 
 def main():
+    """start the GUI with the driver"""
     scenario = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -337,6 +431,7 @@ def main():
         """starts the driver early, so that it also sees error messages at startup"""
 
         def __init__(self, *args):
+            """create the driver together with the application"""
             super().__init__(*args)
             self.driver = Driver(scenario)
 
