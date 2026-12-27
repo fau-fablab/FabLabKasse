@@ -42,6 +42,7 @@ PAYMENT_TIMEOUT = 120
 
 class Failed(Exception):
     """the GUI does not behave as expected; the text says what was wrong"""
+
     pass
 
 
