@@ -591,7 +591,13 @@ class Kassenterminal(Ui_Kassenterminal, QtWidgets.QMainWindow):
         self.leaveSearch(keepResultsVisible=True)
 
     def payup(self):
-        """ask the user to pay the current order.
+        """
+        ask the user to pay the current order
+
+        First checks that the order can be paid: not empty, at most 250 EUR, and not more lines than
+        an invoice may have (kassenbuch.MAX_POSITIONS, minus a few that the payment may add).
+        Otherwise a message is shown and nothing is paid.
+
         returns True if the payment was successful, False or None otherwise.
         """
         if self.shoppingBackend.get_current_order() is None:

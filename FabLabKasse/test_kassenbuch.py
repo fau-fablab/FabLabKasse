@@ -56,7 +56,11 @@ FLAT_19 = {"2027-01-01_percent": "19", "2027-01-01_text": "davon Ust (19%)"}
 
 
 def ust19(**texts) -> Steuerregeln:
-    """rules with 19 % from 2027-01-01, like FLAT_19"""
+    """
+    rules with 19 % from 2027-01-01, like FLAT_19
+
+    :param texts: further arguments of Steuerregeln, e.g. text_no_tax_before_first_date
+    """
     return Steuerregeln(
         [Steuerblock(datetime(2027, 1, 1), Steuersatz(19, "davon Ust (19%)"))],
         **texts,
@@ -64,7 +68,11 @@ def ust19(**texts) -> Steuerregeln:
 
 
 def ust19_intern(**texts) -> Steuerregeln:
-    """like ust19(), and no tax for client accounts with tag "intern" """
+    """
+    like ust19(), and no tax for client accounts with tag "intern"
+
+    :param texts: further arguments of Steuerregeln
+    """
     return Steuerregeln(
         [
             Steuerblock(
@@ -81,6 +89,7 @@ class KassenbuchTestCase(unittest.TestCase):
     """unittests for kassenbuch.py"""
 
     def setUp(self):
+        """switch off the tax: these tests must not depend on config.ini"""
         # storing an invoice fixes its tax: no tax rates here, independent of config.ini
         Steuerregeln.setzen(Steuerregeln([]))
         self.addCleanup(Steuerregeln.setzen, None)
@@ -123,6 +132,8 @@ class KassenbuchTestCase(unittest.TestCase):
     def test_shell_interface(self):
         """
         test calling kassenbuch.py from shell
+
+        Needs a config.ini with the database development.sqlite3, and adds bookings to it.
         """
 
         def call_kb(command: str) -> str:
@@ -258,13 +269,24 @@ class KassenbuchTestCase(unittest.TestCase):
 
 
 class UstTestCase(unittest.TestCase):
-    """test showing the included tax (Umsatzsteuer) and the payment method"""
+    """
+    test showing the included tax (Umsatzsteuer) and the payment method
+
+    Each test has its own database file, see setUp(). UST_FROM is the first moment with tax,
+    BEFORE is one second earlier.
+    """
 
     UST_FROM = datetime(2027, 1, 1)
     BEFORE = datetime(2026, 12, 31, 23, 59, 59)
 
     def setUp(self):
-        """create a database with invoices before and after the tax starts"""
+        """
+        create a database with invoices before and after the tax starts
+
+        Invoices: 1 before the tax starts (FAUKarte); 2 with three small positions (FAUKarte);
+        3 on the client account "testkunde" (its number is self.kunde_id); 4 in cash.
+        There is also a transfer between two accounts, which is not a sale.
+        """
         Steuerregeln.setzen(ust19())
         # read from config.ini again in other tests
         self.addCleanup(Steuerregeln.setzen, None)
@@ -276,6 +298,7 @@ class UstTestCase(unittest.TestCase):
         cur = self.kasse.cur
 
         def rechnung(date, prices):
+            """store an invoice with one "Testartikel" for each price"""
             r = Rechnung(datum=date)
             for price in prices:
                 r.add_position("Testartikel", Decimal(price))
@@ -284,6 +307,7 @@ class UstTestCase(unittest.TestCase):
             return r
 
         def pay_faucard(r, konto="FAUKarte"):
+            """store the bookings for the payment of invoice r on an account"""
             self.kasse.buchen(
                 [
                     Buchung(konto, r.summe, rechnung=r.id, datum=r.datum),
@@ -316,7 +340,11 @@ class UstTestCase(unittest.TestCase):
         self.kasse.con.commit()
 
     def config(self, **ust_settings) -> ConfigParser:
-        """configuration with the test database and the given [umsatzsteuer] settings"""
+        """
+        configuration with the test database and the given [umsatzsteuer] settings
+
+        :param ust_settings: {key: value}; none: config.ini without section [umsatzsteuer]
+        """
         cfg = ConfigParser()
         cfg["general"] = {"db_file": self.db_file}
         if ust_settings:
@@ -332,7 +360,13 @@ class UstTestCase(unittest.TestCase):
         return self.config(**FLAT_19, **settings)
 
     def export(self, what, cfg):
-        """return the rows of the CSV export, without empty lines"""
+        """
+        run "kassenbuch.py export"
+
+        :param what: "invoices" or "book"
+        :param cfg: configuration, see config()
+        :return: rows of the CSV file as lists of str, without empty lines
+        """
         output = io.StringIO()
         args = parse_args(["export", what, os.devnull])
         args.outfile.close()
@@ -397,7 +431,11 @@ class UstTestCase(unittest.TestCase):
 
     @given(decimals(min_value=-(10**9), max_value=10**9, places=4))
     def test_storno(self, amount):
-        """the tax of a cancellation invoice exactly cancels the tax of the original"""
+        """
+        the tax of a cancellation invoice exactly cancels the tax of the original
+
+        :param amount: any amount, chosen by hypothesis
+        """
         ust = ust19()
         tax = ust.included(amount, self.UST_FROM)
         self.assertEqual(ust.included(-amount, self.UST_FROM), -tax)
@@ -510,6 +548,7 @@ class UstTestCase(unittest.TestCase):
         csv_text = "keine USt, vor Stichtag"
 
         def show():
+            """output of "kassenbuch.py show" with the tax of the invoices"""
             return self.kasse.to_string(
                 snapshot_time=snapshot_time,
                 show_ust_bookings=True,
@@ -564,7 +603,13 @@ class UstTestCase(unittest.TestCase):
         self.assertEqual(show(), default_show)
 
     def stored(self, date, price="1.00", steuer_tag=None) -> Rechnung:
-        """store an invoice with one position, as at a sale, and load it again"""
+        """
+        store an invoice with one position, as at a sale, and load it again
+
+        :param date: date and time of the sale
+        :param price: price of the position
+        :param steuer_tag: tax tag of the client account that pays, None if there is none
+        """
         r = Rechnung(datum=date)
         r.add_position("Testartikel", Decimal(price))
         r.store(self.kasse.cur, steuer_tag=steuer_tag)
@@ -739,6 +784,11 @@ class UstTestCase(unittest.TestCase):
             regeln.tag_pruefen("intren")
 
         def rate(percent, text="davon Ust", tag=""):
+            """
+            the two keys of one tax rate from 2027-01-01
+
+            :param tag: "" or "_" and the tag, e.g. "_intern"
+            """
             return {f"2027-01-01{tag}_percent": percent, f"2027-01-01{tag}_text": text}
 
         for invalid, regex in [
@@ -852,7 +902,14 @@ class UstTestCase(unittest.TestCase):
         self.kasse.steuer_tags_pruefen()
 
     def run_main(self, args, cfg):
-        """run main() with command line arguments and cfg, return (stdout, stderr)"""
+        """
+        run main() of kassenbuch.py
+
+        :param args: list of command line arguments
+        :param cfg: configuration, see config()
+        :return: (stdout, stderr)
+        :raise SystemExit: if main() exits with an error
+        """
         cwd = os.getcwd()
         regeln = Steuerregeln.aktuell()
         try:
@@ -1091,6 +1148,7 @@ class UstTestCase(unittest.TestCase):
         snapshot_time = datetime(2027, 2, 1)
 
         def outputs():
+            """everything that shows the tax of the invoice, freshly loaded"""
             kasse = Kasse(self.db_file)  # without cached taxes
             self.addCleanup(kasse.con.close)
             return (
@@ -1269,6 +1327,7 @@ class UstTestCase(unittest.TestCase):
         order = mock.Mock(spec=[])
 
         def new_rechnung():
+            """replaces the conversion of the cart to an invoice"""
             # the GUI uses the current time; here a date with tax
             r = Rechnung(datum=self.UST_FROM)
             r.add_position("Testartikel", Decimal("5.00"))
@@ -1371,6 +1430,12 @@ class UstTestCase(unittest.TestCase):
         cur = self.kasse.cur
 
         def check(regex, rid):
+            """
+            the invoices can be loaded, but every use of the payment method is an error
+
+            :param regex: expected error message
+            :param rid: number of the wrong invoice
+            """
             # loading works, the error is raised when the payment method is used
             rechnungen = self.kasse.rechnungen
             with self.assertRaisesRegex(ZahlungsartError, regex):
@@ -1485,6 +1550,7 @@ class UstTestCase(unittest.TestCase):
         snapshot_time = datetime(2027, 2, 1)
 
         def show(bookings=True, invoices=True):
+            """complete text output, with or without the tax"""
             return self.kasse.to_string(
                 snapshot_time=snapshot_time,
                 show_ust_bookings=bookings,
@@ -1492,6 +1558,7 @@ class UstTestCase(unittest.TestCase):
             )
 
         def positions(text):
+            """the lines with articles"""
             return [l for l in text.split("\n") if "Testartikel" in l]
 
         without_ust = self.kasse.to_string(snapshot_time=snapshot_time)
