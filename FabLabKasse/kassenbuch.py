@@ -1413,7 +1413,8 @@ class Kasse(object):
             id INTEGER PRIMARY KEY AUTOINCREMENT, /* client number */
             name UNIQUE NOT NULL,
             pin, /* 4 digits as text. With a minus in front (-1234), the account is
-                    deactivated and keeps its PIN. 0000 = deactivated without a PIN */
+                    deactivated and keeps its PIN. 0000 = deactivated without a PIN.
+                    Anything else is invalid and also counts as deactivated */
             schuldengrenze, /* highest debt in EUR, -1 = unlimited */
             email,
             telefon,
@@ -1826,13 +1827,17 @@ class Kunde(object):
 
         This is stored in :attr:`pin`: a minus in front of the PIN ("-1234") means
         deactivated. "0000" also means deactivated, but there is no PIN to go back to.
+
+        Only exactly four digits are active. Everything else, e.g. a typo from editing the
+        database by hand (" -1234"), counts as deactivated.
         """
-        return str(self.pin).startswith("-") or str(self.pin) == "0000"
+        return not re.fullmatch("[0-9]{4}", str(self.pin)) or str(self.pin) == "0000"
 
     @property
-    def pin_ohne_vorzeichen(self) -> str:
-        """the PIN without the minus of a deactivated account"""
-        return str(self.pin).lstrip("-")
+    def pin_ohne_vorzeichen(self) -> Optional[str]:
+        """the PIN without the minus of a deactivated account; None if it is invalid"""
+        match = re.fullmatch("-?([0-9]{4})", str(self.pin))
+        return match.group(1) if match else None
 
     def deaktivieren(self) -> None:
         """deactivate the account, keep the PIN; no effect if already deactivated"""
@@ -1843,11 +1848,12 @@ class Kunde(object):
         """
         reactivate the account with its old PIN; no effect if it is active
 
-        :raise ValueError: if the account has no PIN (0000)
+        :raise ValueError: if the account has no PIN (0000) or an invalid one
         """
-        if self.pin_ohne_vorzeichen == "0000":
-            raise ValueError("account has no PIN")
-        self.pin = self.pin_ohne_vorzeichen
+        pin = self.pin_ohne_vorzeichen
+        if pin is None or pin == "0000":
+            raise ValueError("account has no valid PIN")
+        self.pin = pin
 
     @classmethod
     def load_from_id(cls, id, cur):
@@ -1991,7 +1997,8 @@ class Kunde(object):
             adresse=self.adresse,
             kommentar=self.kommentar,
             steuer_tag=self.steuer_tag or "-",
-            pin=self.pin_ohne_vorzeichen,
+            # repr() makes spaces visible
+            pin=self.pin_ohne_vorzeichen or f"{self.pin!r} (ungültig)",
             status="deaktiviert" if self.deaktiviert else "aktiv",
         )
 
@@ -2865,6 +2872,8 @@ def main():
 
             # a deactivated account stays deactivated, except if it had no PIN until now
             keep_disabled = edit and kunde.deaktiviert and old_pin != "0000"
+            if edit and old_pin is None:
+                print(f"[!] Die gespeicherte PIN {kunde.pin!r} ist ungültig.")
             if keep_disabled:
                 print(
                     "[i] Konto ist deaktiviert und bleibt es. Aktivieren: "
@@ -3032,11 +3041,18 @@ def main():
             try:
                 kunde.aktivieren()
             except ValueError:
-                print(
-                    "[!] Das Konto hat keine PIN (0000). Neue PIN vergeben, dann ist es "
-                    + f"wieder aktiv: kassenbuch.py client edit {kunde.id}",
-                    file=sys.stderr,
-                )
+                if kunde.pin_ohne_vorzeichen is None:
+                    message = (
+                        f"[!] Die gespeicherte PIN {kunde.pin!r} ist ungültig. Neue PIN "
+                        + f"vergeben mit kassenbuch.py client edit {kunde.id}, danach "
+                        + "das Konto aktivieren."
+                    )
+                else:
+                    message = (
+                        "[!] Das Konto hat keine PIN (0000). Neue PIN vergeben, dann ist "
+                        + f"es wieder aktiv: kassenbuch.py client edit {kunde.id}"
+                    )
+                print(message, file=sys.stderr)
                 sys.exit(1)
             kunde.store(k.cur)
 

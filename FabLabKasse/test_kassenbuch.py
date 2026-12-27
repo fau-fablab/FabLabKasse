@@ -925,6 +925,46 @@ class UstTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             kunde.aktivieren()
 
+    # what may end up in the database when it is edited by hand
+    INVALID_PINS = [
+        " -1234",
+        "-1234 ",
+        "- 1234",
+        "--1234",
+        "\u20131234",  # en dash
+        " 1234",
+        "1234 ",
+        "1234\n",
+        "\u0661\u0662\u0663\u0664",  # digits, but not 0-9
+        "123",
+        "12345",
+        "",
+        123,  # 0123 without quotes in SQL
+        -123,
+        None,
+    ]
+
+    def test_invalid_pin(self):
+        """accounts with an invalid PIN are deactivated and cannot be enabled"""
+        cfg = self.ust_config()
+        client = str(self.kunde_id)
+        for pin in self.INVALID_PINS:
+            with self.subTest(pin=pin):
+                self.set_pin(pin)
+                kunde = self.kunde_neu_laden()
+                self.assertTrue(kunde.deaktiviert)
+                self.assertIsNone(kunde.pin_ohne_vorzeichen)
+                kunde.deaktivieren()
+                self.assertEqual(kunde.pin, pin)
+                out, _ = self.run_main(["client", "show", client], cfg)
+                self.assertIn(f"PIN:            {pin!r} (ungültig)", out)
+                self.assertIn("Status:         deaktiviert", out)
+                out, _ = self.run_main(["client", "list"], cfg)
+                self.assertRegex(out, r"testkunde\|.*\| deaktiviert \|")
+                with self.assertRaises(SystemExit):
+                    self.run_main(["client", "enable", client], cfg)
+                self.assertEqual(self.kunde_neu_laden().pin, pin)
+
     def test_client_disable_enable(self):
         """client disable/enable/show/list: only the PIN changes"""
         cfg = self.ust_config(
@@ -979,6 +1019,10 @@ class UstTestCase(unittest.TestCase):
             ("-0123", ["0000", "-1234", ""], "-0123"),
             ("0000", [""], "0000"),
             ("0000", ["5678"], "5678"),
+            # invalid: no default, stays deactivated
+            (" -1234", ["", " -1234", "0000", "5678"], "-5678"),
+            ("1234 ", ["", "1234"], "-1234"),
+            (123, ["0123"], "-0123"),
         ]:
             with self.subTest(stored=stored, answers=answers):
                 self.set_pin(stored)
@@ -1231,7 +1275,8 @@ class UstTestCase(unittest.TestCase):
             return r
 
         # only active clients can be selected
-        for pin, listed in [("1234", True), ("-1234", False), ("0000", False)]:
+        pins = [("1234", True), ("-1234", False), ("0000", False)]
+        for pin, listed in pins + [(pin, False) for pin in self.INVALID_PINS]:
             self.set_pin(pin)
             self.assertEqual(self.kunde_id in b.list_clients(), listed)
 
