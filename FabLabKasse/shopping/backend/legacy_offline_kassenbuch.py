@@ -197,7 +197,19 @@ def remove_empty_categories(
 
 
 class ShoppingBackend(AbstractOfflineShoppingBackend):
+    """
+    Shopping backend that stores sales in the local database of kassenbuch.py and gets the
+    products from files or a web server (see load_products_from_web()).
+    """
+
     def __init__(self, cfg):
+        """
+        open the database, check the settings and load the products
+
+        :param cfg: ConfigParser with the content of config.ini
+        :raise ValueError: if section [umsatzsteuer] is invalid
+        :raise UstError: if a client account has a tax tag without a rate in config.ini
+        """
         self._kasse = Kasse(cfg.get("general", "db_file"))
         self._cfg = cfg
         # Read the tax rules now: invalid settings must stop the program at startup,
@@ -261,6 +273,15 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         return kunde.id
 
     def _store_payment(self, method):
+        """
+        store the current order, paid with cash or FAUCard: invoice, receipt text and bookings
+
+        All of this is stored with one commit at the end. The invoice and the id of its receipt are
+        kept in the order for :meth:`print_receipt`.
+
+        :param method: the finished payment (ManualCashPayment or FAUCardPayment)
+        :raise UstError: see Rechnung.store()
+        """
         origin = "Besucher"
         if isinstance(method, ManualCashPayment):
             destination = "Handkasse"
@@ -283,7 +304,12 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         order.beleg_id = beleg_id
 
     def _store_beleg(self, rechnung):
-        """store the receipt text of a new invoice (not yet printed), without commit"""
+        """
+        store the receipt text of a new invoice (not yet printed), without commit
+
+        :param rechnung: the invoice, already stored
+        :return: id of the receipt, see Kasse.beleg_gedruckt()
+        """
         return self._kasse.beleg_speichern(
             rechnung.id, rechnung.beleg_text(self._cfg), gedruckt=False
         )
@@ -321,6 +347,13 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         return rechnung
 
     def print_receipt(self, order_id):
+        """
+        print the receipt of a paid order, and record that it was printed
+
+        :param order_id: an order stored by :meth:`_store_payment`
+        :raise PrinterError: if the printer cannot be reached; the receipt is then still stored as
+            not printed
+        """
         order = self._get_order_by_id(order_id)
         assert hasattr(
             order, "rechnung_for_receipt"
@@ -345,6 +378,15 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         raise NotImplementedError()
 
     def _store_client_payment(self, client):
+        """
+        store the current order, paid on a client account: invoice, receipt text and the booking
+        on the account
+
+        The tax rate depends on the tax tag of the account. The receipt is only stored, not printed.
+
+        :param client: the client account that pays
+        :raise UstError: see Rechnung.store()
+        """
         kunde = Kunde.load_from_id(client.client_id, self._kasse.cur)
         rechnung = self._rechnung_from_order_lines()
         # the tax rate depends on the tax tag of the client account
