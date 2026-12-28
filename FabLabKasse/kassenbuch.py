@@ -1770,14 +1770,14 @@ def main():
 
         elif args.client_action == "charge":
 
-            kunde.add_buchung(-args.amount, args.comment)
+            kunde.add_buchung(-args.amount, kommentar=args.comment)
             kunde.store(k.cur)
 
             k.con.commit()
 
         elif args.client_action == "payup":
 
-            kunde.add_buchung(args.amount, args.comment)
+            kunde.add_buchung(args.amount, kommentar=args.comment)
             kunde.store(k.cur)
 
             k.con.commit()
