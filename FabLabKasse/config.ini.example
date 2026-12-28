@@ -76,24 +76,53 @@ device_name=MagnaCarta
 device_port=/home/vagrant/FabLabKasse/FabLabKasse/faucardPayment/magpos/emulator/fake-serial-dev
 log_file=magposlog_development.sqlite3
 
-; Show the tax (Umsatzsteuer) included in the prices in "kassenbuch.py show" and
-; "kassenbuch.py export". Without this section, no tax is shown.
+; Tax (Umsatzsteuer) included in the prices. Without this section, prices include no tax.
 ;[umsatzsteuer]
-; tax rates: one line per change, first day (YYYY-MM-DD) = rate in percent. A rate applies
-; from 00:00 of its first day until the next line. Lines before the first day show "-----";
-; a rate of 0 means tax-free. Every invoice and booking includes the tax at the rate of its
-; own date, so add a line for a new rate instead of changing the existing ones.
-;2027-01-01 = 19
+; tax rates, from a date on (YYYY-MM-DD, from 00:00 of that day until the next date):
+;   DATE_percent       rate in percent, e.g. 19 or 8.4 (with a dot); 0 = no tax
+;   DATE_text          shown under the invoice total, followed by the amount
+;                      ("davon Ust (19%): 0,80 EUR"); at a rate of 0 the text alone
+; These apply to every payment that is not from a client account with a tax tag.
+;   DATE_TAG_percent   rate and text for client accounts with the tax tag TAG (case is
+;   DATE_TAG_text      ignored). Set the tag with "kassenbuch.py client edit" (database field
+;                      kunde.steuer_tag), it must be listed here.
+; Every date needs DATE_percent and DATE_text. For a change, add a new date and keep the old
+; ones. Every tag of a date must be listed again for all later dates, otherwise it is an error.
 ;
-; The tax is calculated and shown per invoice, not per position: "davon Ust" below the total,
-; and an extra line "Summe" per invoice in the CSV export of invoices.
-; in which outputs the tax is shown (on/off, default: on)
+; The rate is stored with each position when an invoice is stored. Later changes of this
+; section or of the tax tag of a client account do not change stored invoices; so do not
+; change dates that have already started. Invoices from a date on that have no stored tax
+; (stored by an older version) are an error.
+;
+; Example with a second date from 2028-07-01:
+;2027-01-01_percent = 19
+;2027-01-01_text = davon Ust (19%)
+;2027-01-01_intern_percent = 0
+;2027-01-01_intern_text = Nicht steuerbarer Innenumsatz
+;
+;2028-07-01_percent = 16
+;2028-07-01_text = davon Ust (16%)
+;2028-07-01_intern_percent = 0
+;2028-07-01_intern_text = Nicht steuerbarer Innenumsatz
+;2028-07-01_ermaessigt_percent = 8.4
+;2028-07-01_ermaessigt_text = davon Ust (8,4%)
+;
+; The tax is shown per invoice and rate, calculated from the summed positions and rounded to
+; cents: below the total, on the receipt, and as an extra line "Summe" per invoice and rate in
+; the CSV export of invoices. The CSV also shows the stored tax of each position, with 6
+; decimal places; do not add these up, they are not rounded.
+; Bookings show the tax of their invoice, and "show" its sum per account. Purchases on client
+; accounts have no bookings, so their tax is not in these sums.
+;
+; in which outputs of "kassenbuch.py show" and "export" the tax is shown (on/off, default: on)
 ;export_invoices = on
 ;export_book = on
 ;show_invoices = on
 ;show_bookings = on
+; show the tax on the printed receipt (on/off, default: on)
+;receipt = on
 ;
-; optional texts for invoices before the first tax rate (one line each, without them: "-----")
+; optional texts for invoices before the first date (one line each, without them: "-----")
 ; instead of the line "davon Ust (19%): -----" under the total, in the mail text and "show":
 ;text_no_tax_before_first_date = Keine USt, weil vor Stichtag 1.1.2027
 ; instead of "-----" in the line "Summe" of the CSV export of invoices:
