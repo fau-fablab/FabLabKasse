@@ -13,7 +13,7 @@ portalocker
 future
 qtpy
 
-python-escpos==3.0a9
+python-escpos==3.1
 
 # testing
 hypothesis>=6
