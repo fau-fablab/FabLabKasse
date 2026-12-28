@@ -977,6 +977,179 @@ class UstTestCase(unittest.TestCase):
         # no tags in config.ini: not asked
         self.assertEqual(edit(self.ust_config()), (None, ""))
 
+    def kunde_neu_laden(self):
+        """load the test client from the database"""
+        return Kunde.load_from_id(self.kunde_id, self.kasse.cur)
+
+    def set_pin(self, pin):
+        """
+        set the PIN of the test client directly, as when the database is edited by hand
+
+        :param pin: value to store, may be invalid
+        """
+        kunde = self.kunde_neu_laden()
+        kunde.pin = pin
+        kunde.store(self.kasse.cur)
+        self.kasse.con.commit()
+
+    def test_kunde_deaktiviert(self):
+        """a minus in front of the PIN deactivates an account and keeps the PIN"""
+        for pin in ["1234", "0123", "0001"]:
+            kunde = Kunde("x", pin=pin)
+            self.assertFalse(kunde.deaktiviert)
+            for _ in range(2):  # the second time has no effect
+                kunde.deaktivieren()
+                self.assertEqual(kunde.pin, "-" + pin)
+                self.assertTrue(kunde.deaktiviert)
+                self.assertEqual(kunde.pin_ohne_vorzeichen, pin)
+            for _ in range(2):
+                kunde.aktivieren()
+                self.assertEqual(kunde.pin, pin)
+                self.assertFalse(kunde.deaktiviert)
+        kunde = Kunde("x", pin="0000")
+        self.assertTrue(kunde.deaktiviert)
+        kunde.deaktivieren()
+        self.assertEqual(kunde.pin, "0000")
+        with self.assertRaises(ValueError):
+            kunde.aktivieren()
+
+    # what may end up in the database when it is edited by hand
+    INVALID_PINS = [
+        " -1234",
+        "-1234 ",
+        "- 1234",
+        "--1234",
+        "\u20131234",  # en dash
+        " 1234",
+        "1234 ",
+        "1234\n",
+        "\u0661\u0662\u0663\u0664",  # digits, but not 0-9
+        "123",
+        "12345",
+        "",
+        123,  # 0123 without quotes in SQL
+        -123,
+        None,
+    ]
+
+    def test_invalid_pin(self):
+        """
+        accounts with an invalid PIN are deactivated and cannot be enabled
+
+        Tests the values in INVALID_PINS. They are never corrected or changed.
+        """
+        cfg = self.ust_config()
+        client = str(self.kunde_id)
+        for pin in self.INVALID_PINS:
+            with self.subTest(pin=pin):
+                self.set_pin(pin)
+                kunde = self.kunde_neu_laden()
+                self.assertTrue(kunde.deaktiviert)
+                self.assertIsNone(kunde.pin_ohne_vorzeichen)
+                kunde.deaktivieren()
+                self.assertEqual(kunde.pin, pin)
+                out, _ = self.run_main(["client", "show", client], cfg)
+                self.assertIn(f"PIN:            {pin!r} (ungültig)", out)
+                self.assertIn("Status:         deaktiviert", out)
+                out, _ = self.run_main(["client", "list"], cfg)
+                self.assertRegex(out, r"testkunde\|.*\| deaktiviert \|")
+                with self.assertRaises(SystemExit):
+                    self.run_main(["client", "enable", client], cfg)
+                self.assertEqual(self.kunde_neu_laden().pin, pin)
+
+    def test_client_disable_enable(self):
+        """client disable/enable/show/list: only the PIN changes"""
+        cfg = self.ust_config(
+            **{"2027-01-01_intern_percent": "0", "2027-01-01_intern_text": "keine"}
+        )
+        self.set_pin("0123")
+        self.kasse.cur.execute("UPDATE kunde SET steuer_tag = 'intern'")
+        self.kasse.con.commit()
+
+        def rows():
+            """everything stored about clients and invoices"""
+            tables = ["kunde", "kundenbuchung", "rechnung", "position"]
+            return [
+                self.kasse.cur.execute(f"SELECT * FROM {t}").fetchall() for t in tables
+            ]
+
+        client = str(self.kunde_id)
+        before = rows()
+        out, _ = self.run_main(["client", "disable", client], cfg)
+        self.assertIn("deaktiviert", out)
+        kunde = self.kunde_neu_laden()
+        self.assertEqual(kunde.pin, "-0123")
+        self.assertEqual(kunde.steuer_tag, "intern")
+        out, _ = self.run_main(["client", "show", client], cfg)
+        self.assertIn("PIN:            0123\n    Status:         deaktiviert", out)
+        out, _ = self.run_main(["client", "list"], cfg)
+        self.assertRegex(out, r"testkunde\|.*\| deaktiviert \|")
+        out, _ = self.run_main(["client", "list", "--active-only"], cfg)
+        self.assertNotIn("testkunde", out)
+
+        self.run_main(["client", "enable", client], cfg)
+        self.assertEqual(rows(), before)
+        out, _ = self.run_main(["client", "list", "--active-only"], cfg)
+        self.assertRegex(out, r"testkunde\|.*\| aktiv       \|")
+
+        # without a PIN, the account cannot be enabled
+        self.set_pin("0000")
+        with self.assertRaises(SystemExit):
+            self.run_main(["client", "enable", client], cfg)
+        self.assertEqual(self.kunde_neu_laden().pin, "0000")
+
+    def test_client_edit_pin(self):
+        """
+        client edit keeps the status and does not discard the PIN
+
+        Each case: PIN stored before, answers to the question for the PIN (invalid ones are asked
+        again), PIN stored afterwards.
+        """
+        cfg = self.ust_config(
+            **{"2027-01-01_intern_percent": "0", "2027-01-01_intern_text": "keine"}
+        )
+        for stored, answers, expected in [
+            ("1234", [""], "1234"),
+            ("1234", ["5678"], "5678"),
+            ("1234", ["0000", ""], "1234"),  # 0000 is refused, asks again
+            ("-0123", [""], "-0123"),
+            ("-0123", ["5678"], "-5678"),
+            ("-0123", ["0000", "-1234", ""], "-0123"),
+            ("0000", [""], "0000"),
+            ("0000", ["5678"], "5678"),
+            # invalid: no default, stays deactivated
+            (" -1234", ["", " -1234", "0000", "5678"], "-5678"),
+            ("1234 ", ["", "1234"], "-1234"),
+            (123, ["0123"], "-0123"),
+        ]:
+            with self.subTest(stored=stored, answers=answers):
+                self.set_pin(stored)
+                remaining = list(answers)
+
+                def fake_input(question):
+                    """
+                    replaces input(): answers the questions of "client edit"
+
+                    :param question: text of the question; "" as answer keeps the old value
+                    """
+                    if question.startswith("PIN"):
+                        return remaining.pop(0)
+                    return "a@example.invalid" if "mail" in question.lower() else ""
+
+                with mock.patch("builtins.input", side_effect=fake_input):
+                    self.run_main(["client", "edit", str(self.kunde_id)], cfg)
+                self.assertEqual(remaining, [])
+                self.assertEqual(self.kunde_neu_laden().pin, expected)
+
+    def test_client_pin_login(self):
+        """no input is accepted as PIN of a deactivated account"""
+        from .shopping.backend.offline_base import Client
+
+        self.assertTrue(Client(pin="1234").test_pin("1234"))
+        for pin in ["-1234", "0000"]:
+            for entered in ["1234", "-1234", "0000", ""]:
+                self.assertFalse(Client(pin=pin).test_pin(entered))
+
     def test_max_positions(self):
         """an invoice has at most 999 positions; the stored taxes then add up closely"""
         r = Rechnung(datum=self.UST_FROM)
@@ -1205,6 +1378,12 @@ class UstTestCase(unittest.TestCase):
             r = Rechnung(datum=self.UST_FROM)
             r.add_position("Testartikel", Decimal("5.00"))
             return r
+
+        # only active clients can be selected
+        pins = [("1234", True), ("-1234", False), ("0000", False)]
+        for pin, listed in pins + [(pin, False) for pin in self.INVALID_PINS]:
+            self.set_pin(pin)
+            self.assertEqual(self.kunde_id in b.list_clients(), listed)
 
         with mock.patch.object(
             b, "_rechnung_from_order_lines", side_effect=new_rechnung
