@@ -1,0 +1,33 @@
+RECH.NR.,DATUM,ARTIKEL,ANZAHL,EINHEIT,EINZELPREIS,SUMME,PRODUKT NR.,ZAHLUNGSART,"Ust (19%, 8.4%)",UST POSITION,UST TEXT
+1,2019-05-02 18:03:04.000005,Sperrholz,3,Stück,"0,35","1,05",0077,bezahlt mit FAUKarte,,,
+1,2019-05-02 18:03:04.000005,Lack,2,Stück,"1,12","2,23",0077,bezahlt mit FAUKarte,,,
+1,2019-05-02 18:03:04.000005,Summe,,,,"3,28",,bezahlt mit FAUKarte,-----,,
+
+2,2019-06-01 12:00:00,Filament,80,Stück,"0,05","4,00",0077,gebucht auf Kunde 3,,,
+2,2019-06-01 12:00:00,Summe,,,,"4,00",,gebucht auf Kunde 3,-----,,
+
+3,2020-02-03 10:15:00,Universalkonzentrat für Ultraschallreiniger,0.12,ml,"0,01","0,00",0601,bezahlt mit FAUKarte,,"0,000192",davon Ust (19%)
+3,2020-02-03 10:15:00,"Klettband, doppelseitig 16mm schwarz",2,Meter,"2,50","5,00",1234,bezahlt mit FAUKarte,,"0,798319",davon Ust (19%)
+3,2020-02-03 10:15:00,Rundung,-0.0012,Euro,"1,00","-0,00",9996,bezahlt mit FAUKarte,,"-0,000192",davon Ust (19%)
+3,2020-02-03 10:15:00,Summe,,,,"5,00",,bezahlt mit FAUKarte,"0,80",,davon Ust (19%)
+
+4,2020-02-03 11:00:00,Universalkonzentrat für Ultraschallreiniger,0.12,ml,"0,01","0,00",0601,bezahlt mit Handkasse,,"0,000192",davon Ust (19%)
+4,2020-02-03 11:00:00,"Klettband, doppelseitig 16mm schwarz",2,Meter,"2,50","5,00",1234,bezahlt mit Handkasse,,"0,798319",davon Ust (19%)
+4,2020-02-03 11:00:00,Rundung,-0.0012,Euro,"1,00","-0,00",9996,bezahlt mit Handkasse,,"-0,000192",davon Ust (19%)
+4,2020-02-03 11:00:00,Summe,,,,"5,00",,bezahlt mit Handkasse,"0,80",,davon Ust (19%)
+
+5,2020-03-01 09:30:00,Universalkonzentrat für Ultraschallreiniger,0.12,ml,"0,01","0,00",0601,gebucht auf Kunde 2,,"0,000000",Nicht steuerbarer Innenumsatz
+5,2020-03-01 09:30:00,"Klettband, doppelseitig 16mm schwarz",2,Meter,"2,50","5,00",1234,gebucht auf Kunde 2,,"0,000000",Nicht steuerbarer Innenumsatz
+5,2020-03-01 09:30:00,Rundung,-0.0012,Euro,"1,00","-0,00",9996,gebucht auf Kunde 2,,"0,000000",Nicht steuerbarer Innenumsatz
+5,2020-03-01 09:30:00,Summe,,,,"5,00",,gebucht auf Kunde 2,Nicht steuerbarer Innenumsatz,,Nicht steuerbarer Innenumsatz
+
+6,2020-03-01 09:45:00,Universalkonzentrat für Ultraschallreiniger,0.12,ml,"0,01","0,00",0601,gebucht auf Kunde 3,,"0,000192",davon Ust (19%)
+6,2020-03-01 09:45:00,"Klettband, doppelseitig 16mm schwarz",2,Meter,"2,50","5,00",1234,gebucht auf Kunde 3,,"0,798319",davon Ust (19%)
+6,2020-03-01 09:45:00,Rundung,-0.0012,Euro,"1,00","-0,00",9996,gebucht auf Kunde 3,,"-0,000192",davon Ust (19%)
+6,2020-03-01 09:45:00,Summe,,,,"5,00",,gebucht auf Kunde 3,"0,80",,davon Ust (19%)
+
+7,2021-07-01 00:00:00,Universalkonzentrat für Ultraschallreiniger,0.12,ml,"0,01","0,00",0601,bezahlt mit FAUKarte,,"0,000093","davon Ust (8,4%)"
+7,2021-07-01 00:00:00,"Klettband, doppelseitig 16mm schwarz",2,Meter,"2,50","5,00",1234,bezahlt mit FAUKarte,,"0,387454","davon Ust (8,4%)"
+7,2021-07-01 00:00:00,Rundung,-0.0012,Euro,"1,00","-0,00",9996,bezahlt mit FAUKarte,,"-0,000093","davon Ust (8,4%)"
+7,2021-07-01 00:00:00,Summe,,,,"5,00",,bezahlt mit FAUKarte,"0,39",,"davon Ust (8,4%)"
+

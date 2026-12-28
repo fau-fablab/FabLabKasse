@@ -1,0 +1,49 @@
+Tests not run in the Vagrant VM, and why
+========================================
+
+The automated tests in the Vagrant VM (ci/run.sh, see README_Vagrant.md) cover the unit
+tests, purchases in the GUI with the FAUCard emulator, and the start of the kiosk session.
+The following was left out because it can't be done in the Vagrant VM, or not without
+changing it for manual use.
+
+
+1. Check that the VM has no network access
+
+   The VM needs the network: for installing (apt, pip), for `vagrant ssh` and for manual
+   use. Cutting it off during the tests would need firewall rules on the host, which
+   differ between Linux, macOS and Windows and need admin rights.
+   Instead, the checks that could send something replace those programs by stand-ins
+   (see the checks of FabLabKasse-interna).
+
+2. A fresh VM for each test run
+
+   The VM is reused, so the tests run on whatever state it is in. A fresh VM would mean
+   reinstalling it each time (`vagrant destroy -f && vagrant up`), which takes a long
+   time. The tests clean up after themselves; if in doubt, run that command by hand.
+
+3. Testing a pull request or branch without checking it out
+
+   The VM always tests the working directory it is started from. To test a pull request,
+   check it out first (e.g. `gh pr checkout 123`).
+
+4. Several test runs at the same time
+
+   There is only one VM per checkout, and the kiosk test restarts its graphical session.
+
+5. FAUCard payments without the FAUCard plugin
+
+   The plugin and its emulator are in the private repository FablabKasse_MagnaCarta.
+   Without access, the FAUCard purchases are skipped (SKIP in the summary) and the kiosk
+   session starts without the emulator.
+
+6. Macs with Apple Silicon (M1 and newer)
+
+   The Vagrant box ubuntu/jammy64 is an x86 VM, which VirtualBox can't run there.
+   vagrant_start_macos.sh stops with a message.
+
+
+7. Touch input, look of the GUI, real devices
+
+   The purchases click with a simulated mouse and check texts and results, not how the
+   windows look (a screenshot is saved in test-results/). A real card reader and receipt
+   printer behave differently from the emulator and the dummy printer; test them on the Kasse.

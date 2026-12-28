@@ -1,0 +1,93 @@
+Buchungen:
+DATUM            SOLLKONTO    HABENKONTO    SOLL    HABEN   Ust (19%, 8.4%) BESCHREIBUNG
+2019-05-02 18:03              FAUKarte               3.28       ----- Rechnung: 1
+2019-05-02 18:03 Besucher                    3.28               ----- Rechnung: 1
+2020-02-03 10:15              FAUKarte               5.00        0.80 Rechnung: 3
+2020-02-03 10:15 Besucher                    5.00                0.80 Rechnung: 3
+2020-02-03 11:00              Handkasse              5.00        0.80 Rechnung: 4
+2020-02-03 11:00 Besucher                    5.00                0.80 Rechnung: 4
+2020-03-31 20:00 Handkasse                   5.00               ----- Einzahlung Bank
+2020-03-31 20:00              Bank                   5.00       ----- Einzahlung Bank
+2021-07-01 00:00              FAUKarte               5.00        0.39 Rechnung: 7
+2021-07-01 00:00 Besucher                    5.00                0.39 Rechnung: 7
+
+
+Rechnungen:
+Rechnungsnr.: 1
+Datum: 2019-05-02 18:03
+Zahlungsart: bezahlt mit FAUKarte
+       3.00 Stück    Sperrholz                                        0.350 EUR     1.05 EUR
+       2.00 Stück    Lack                                             1.115 EUR     2.23 EUR
+Summe: 3,28 EUR
+Keine USt, weil vor Stichtag 1.1.2020
+
+Rechnungsnr.: 2
+Datum: 2019-06-01 12:00
+Zahlungsart: gebucht auf Kunde 3
+      80.00 Stück    Filament                                         0.050 EUR     4.00 EUR
+Summe: 4,00 EUR
+Keine USt, weil vor Stichtag 1.1.2020
+
+Rechnungsnr.: 3
+Datum: 2020-02-03 10:15
+Zahlungsart: bezahlt mit FAUKarte
+       0.12 ml       Universalkonzentrat für Ultraschallreiniger      0.010 EUR     0.00 EUR
+       2.00 Meter    Klettband, doppelseitig 16mm schwarz             2.500 EUR     5.00 EUR
+      -0.00 Euro     Rundung                                          1.000 EUR    -0.00 EUR
+Summe: 5,00 EUR
+davon Ust (19%): 0,80 EUR
+
+Rechnungsnr.: 4
+Datum: 2020-02-03 11:00
+Zahlungsart: bezahlt mit Handkasse
+       0.12 ml       Universalkonzentrat für Ultraschallreiniger      0.010 EUR     0.00 EUR
+       2.00 Meter    Klettband, doppelseitig 16mm schwarz             2.500 EUR     5.00 EUR
+      -0.00 Euro     Rundung                                          1.000 EUR    -0.00 EUR
+Summe: 5,00 EUR
+davon Ust (19%): 0,80 EUR
+
+Rechnungsnr.: 5
+Datum: 2020-03-01 09:30
+Zahlungsart: gebucht auf Kunde 2
+       0.12 ml       Universalkonzentrat für Ultraschallreiniger      0.010 EUR     0.00 EUR
+       2.00 Meter    Klettband, doppelseitig 16mm schwarz             2.500 EUR     5.00 EUR
+      -0.00 Euro     Rundung                                          1.000 EUR    -0.00 EUR
+Summe: 5,00 EUR
+Nicht steuerbarer Innenumsatz
+
+Rechnungsnr.: 6
+Datum: 2020-03-01 09:45
+Zahlungsart: gebucht auf Kunde 3
+       0.12 ml       Universalkonzentrat für Ultraschallreiniger      0.010 EUR     0.00 EUR
+       2.00 Meter    Klettband, doppelseitig 16mm schwarz             2.500 EUR     5.00 EUR
+      -0.00 Euro     Rundung                                          1.000 EUR    -0.00 EUR
+Summe: 5,00 EUR
+davon Ust (19%): 0,80 EUR
+
+Rechnungsnr.: 7
+Datum: 2021-07-01 00:00
+Zahlungsart: bezahlt mit FAUKarte
+       0.12 ml       Universalkonzentrat für Ultraschallreiniger      0.010 EUR     0.00 EUR
+       2.00 Meter    Klettband, doppelseitig 16mm schwarz             2.500 EUR     5.00 EUR
+      -0.00 Euro     Rundung                                          1.000 EUR    -0.00 EUR
+Summe: 5,00 EUR
+davon Ust (8,4%): 0,39 EUR
+
+
+Konten:
+KONTO               SALDO          Ust (19%, 8.4%)
+FAUKarte            13.28 EUR            1.19 EUR
+Besucher           -18.28 EUR           -1.99 EUR
+Handkasse            0.00 EUR            0.80 EUR
+Bank                 5.00 EUR               -----
+
+
+
+Kassenstand am NOW:
+(letzte darin enthaltene Buchung ist 'Rechnung: 7' vom 2021-07-01 00:00:00)
+KONTO                 HABEN       SOLL      SALDO
+FAUKarte              13.28       0.00      13.28 EUR
+Besucher               0.00      18.28     -18.28 EUR
+Handkasse              5.00       5.00       0.00 EUR
+Bank                   5.00       0.00       5.00 EUR
+
