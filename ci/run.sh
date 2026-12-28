@@ -27,8 +27,8 @@
 #    "PASS: section: name | detail". The scripts called from here do the same.
 # 3. The output of each section is shown and saved as test-results/SECTION.log. The summary
 #    is made from the PASS/FAIL/SKIP lines in these logs.
-# 4. A section fails by its exit code, not by its FAIL lines: a new test has to print FAIL
-#    *and* make its function return something other than 0.
+# 4. The run fails if a section returns something other than 0, or if any log contains a
+#    FAIL line. A new test should still do both: print FAIL and return an error.
 #
 # To add a section: write a function, then add its name to the usage text above, to the
 # default of SECTIONS and to the check of the arguments.
@@ -88,13 +88,14 @@ result() { # result NAME DETAIL OUTPUT_FILE COMMAND...: PASS if the command succ
 #
 # undefined_names succeeds if pyflakes finds no undefined names and no syntax errors. Its other
 # messages (such as unused imports) are ignored: grep selects the serious ones, and the "!"
-# turns "grep found something" into a failure.
+# turns "grep found something" into a failure. "2>&1" is needed because pyflakes reports
+# syntax errors on its error output, which grep would not see otherwise.
 # Left out: hidden directories, generated GUI files and the private FAUCard plugin (magpos).
 undefined_names() {
     # pxss.py is a library that uses "from ctypes import *"
     ! find . -name "*.py" -not -path "./.*" -not -path "*/uic_generated/*" \
         -not -path "*/magpos/*" -not -path "*/pxss/*" -print0 \
-        | xargs -0 pyflakes3 | grep -E "undefined|invalid syntax|SyntaxError|IndentationError"
+        | xargs -0 pyflakes3 2>&1 | grep -E "undefined|invalid syntax|SyntaxError|IndentationError"
 }
 
 # Only real errors (--severity=error), no warnings or style advice
@@ -224,6 +225,8 @@ done
 # --------------------------------------------------------------------------------- summary
 # All result lines, in the order of the sections
 lines() { for s in $SECTIONS; do grep -h -E "^(PASS|FAIL|SKIP): " "$RESULTS/$s.log"; done; }
+# A FAIL line always fails the run, even if the section forgot to return an error code
+if lines | grep -q "^FAIL: "; then status=1; fi
 # Is there a SKIP line that does not match ALLOWED_SKIPS? (grep -v: lines that don't match)
 if [ -n "${ALLOWED_SKIPS:-}" ] && lines | grep "^SKIP: " | grep -q -v -E "$ALLOWED_SKIPS"; then
     unexpected=1
