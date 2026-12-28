@@ -8,6 +8,7 @@ from FabLabKasse import scriptHelper
 from configparser import ConfigParser
 
 import sqlite3
+import time
 from datetime import datetime
 from decimal import Decimal
 from qtpy import QtCore, QtWidgets, QtGui

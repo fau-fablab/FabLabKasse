@@ -28,7 +28,7 @@ from .offline_base import AbstractOfflineShoppingBackend, Client
 from decimal import Decimal
 from ..payment_methods import ManualCashPayment, FAUCardPayment
 from ... import scriptHelper
-from ...kassenbuch import Kasse, Rechnung, Buchung, Kunde
+from ...kassenbuch import Kasse, Rechnung, Buchung, Kunde, Steuerregeln
 import socket
 import itertools
 import sqlite3
@@ -197,8 +197,25 @@ def remove_empty_categories(
 
 
 class ShoppingBackend(AbstractOfflineShoppingBackend):
+    """
+    Shopping backend that stores sales in the local database of kassenbuch.py and gets the
+    products from files or a web server (see load_products_from_web()).
+    """
+
     def __init__(self, cfg):
+        """
+        open the database, check the settings and load the products
+
+        :param cfg: ConfigParser with the content of config.ini
+        :raise ValueError: if section [umsatzsteuer] is invalid
+        :raise UstError: if a client account has a tax tag without a rate in config.ini
+        """
         self._kasse = Kasse(cfg.get("general", "db_file"))
+        self._cfg = cfg
+        # Read the tax rules now: invalid settings must stop the program at startup,
+        # not when an invoice is stored after the customer has paid.
+        Steuerregeln.setzen(Steuerregeln.from_config(cfg))
+        self._kasse.steuer_tags_pruefen()
 
         products = load_products_from_web(cfg)
         (categories, root_category_id) = load_categories_from_web(cfg)
@@ -256,6 +273,15 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         return kunde.id
 
     def _store_payment(self, method):
+        """
+        store the current order, paid with cash or FAUCard: invoice, receipt text and bookings
+
+        All of this is stored with one commit at the end. The invoice and the id of its receipt are
+        kept in the order for :meth:`print_receipt`.
+
+        :param method: the finished payment (ManualCashPayment or FAUCardPayment)
+        :raise UstError: see Rechnung.store()
+        """
         origin = "Besucher"
         if isinstance(method, ManualCashPayment):
             destination = "Handkasse"
@@ -267,12 +293,26 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         assert rechnung.summe == method.amount_paid - method.amount_returned
         rechnung.store(self._kasse.cur)
         logging.info("stored payment in Rechnung#{0}".format(rechnung.id))
+        beleg_id = self._store_beleg(rechnung)
 
         b1 = Buchung(str(destination), rechnung.summe, rechnung=rechnung.id)
         b2 = Buchung(str(origin), -rechnung.summe, rechnung=rechnung.id, datum=b1.datum)
         self._kasse.buchen([b1, b2])  # implies database commit
 
-        self._get_current_order_obj().rechnung_for_receipt = rechnung
+        order = self._get_current_order_obj()
+        order.rechnung_for_receipt = rechnung
+        order.beleg_id = beleg_id
+
+    def _store_beleg(self, rechnung):
+        """
+        store the receipt text of a new invoice (not yet printed), without commit
+
+        :param rechnung: the invoice, already stored
+        :return: id of the receipt, see Kasse.beleg_gedruckt()
+        """
+        return self._kasse.beleg_speichern(
+            rechnung.id, rechnung.beleg_text(self._cfg), gedruckt=False
+        )
 
     def _rechnung_from_order_lines(self):
         """create Rechnung() object from current order"""
@@ -307,24 +347,52 @@ class ShoppingBackend(AbstractOfflineShoppingBackend):
         return rechnung
 
     def print_receipt(self, order_id):
+        """
+        print the receipt of a paid order, and record that it was printed
+
+        :param order_id: an order stored by :meth:`_store_payment`
+        :raise PrinterError: if the printer cannot be reached; the receipt is then still stored as
+            not printed
+        """
         order = self._get_order_by_id(order_id)
         assert hasattr(
             order, "rechnung_for_receipt"
         ), "given order is not ready for printing the receipt"
+        beleg_id = getattr(order, "beleg_id", None)
+        cfg = scriptHelper.getConfig()
+        text = order.rechnung_for_receipt.beleg_text(cfg)
         try:
-            order.rechnung_for_receipt.print_receipt(cfg=scriptHelper.getConfig())
+            order.rechnung_for_receipt.print_receipt(cfg=cfg, text=text)
         except socket.error as e:
             raise PrinterError("Socket error: " + str(e))
+        if beleg_id is None:
+            self._kasse.beleg_speichern(
+                order.rechnung_for_receipt.id, text, gedruckt=True
+            )
+            self._kasse.con.commit()
+        else:
+            self._kasse.beleg_gedruckt(beleg_id)
 
     def get_orders(self):
         # TODO implement this function, currently not used by GUI
         raise NotImplementedError()
 
     def _store_client_payment(self, client):
+        """
+        store the current order, paid on a client account: invoice, receipt text and the booking
+        on the account
+
+        The tax rate depends on the tax tag of the account. The receipt is only stored, not printed.
+
+        :param client: the client account that pays
+        :raise UstError: see Rechnung.store()
+        """
         kunde = Kunde.load_from_id(client.client_id, self._kasse.cur)
         rechnung = self._rechnung_from_order_lines()
-        rechnung.store(self._kasse.cur)
+        # the tax rate depends on the tax tag of the client account
+        rechnung.store(self._kasse.cur, steuer_tag=kunde.steuer_tag)
         logging.info("stored client payment in Rechnung#{0}".format(rechnung.id))
+        self._store_beleg(rechnung)
 
         kunde.add_buchung(-rechnung.summe, rechnung=rechnung.id)
         kunde.store(self._kasse.cur)
