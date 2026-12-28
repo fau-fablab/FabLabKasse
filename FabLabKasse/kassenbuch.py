@@ -46,7 +46,8 @@ import sys
 import os
 import random
 import doctest
-from typing import Dict, List, Optional, Tuple, Union
+from configparser import ConfigParser
+from typing import Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import locale
 
@@ -200,7 +201,7 @@ def round_places(value: Fraction, places: int) -> Decimal:
     return Decimal(f"{sign}{units // factor}.{units % factor:0{places}}")
 
 
-def exact_amount(value) -> Fraction:
+def exact_amount(value: Union[Decimal, int, Fraction]) -> Fraction:
     """
     exact value of an amount of money, for calculating the tax
 
@@ -242,7 +243,7 @@ UST_TEXT_SETTINGS = (
 )
 
 
-def _read_ust_text(section, key: str, error: str) -> str:
+def _read_ust_text(section: Mapping[str, str], key: str, error: str) -> str:
     """
     read a text setting: one line, not empty, one pair of surrounding quotes is removed
 
@@ -280,7 +281,7 @@ class Steuersatz(object):
         "Nicht steuerbarer Innenumsatz"
     """
 
-    def __init__(self, percent, text: str):
+    def __init__(self, percent: Union[Decimal, int, str], text: str) -> None:
         """
         :param percent: see class; Decimal, int or a str that Decimal() accepts
         :param text: see class
@@ -332,7 +333,7 @@ class Steuerblock(object):
         start: datetime,
         standard: Steuersatz,
         tags: Optional[List[Tuple[str, Steuersatz]]] = None,
-    ):
+    ) -> None:
         """
         :param start: see class
         :param standard: see class
@@ -458,7 +459,7 @@ def _read_ust_rates(
 
 
 def _read_ust_section(
-    cfg,
+    cfg: ConfigParser,
 ) -> Tuple[List[Steuerblock], Dict[str, bool], Dict[str, str]]:
     """
     read section [umsatzsteuer] of config.ini, see config.ini.example
@@ -532,7 +533,7 @@ class Steuerregeln(object):
         blocks: List[Steuerblock],
         text_no_tax_before_first_date: Optional[str] = None,
         export_text_no_tax_before_first_date: Optional[str] = None,
-    ):
+    ) -> None:
         """
         :param blocks: tax rates by date, in any order; []: no invoice includes tax
         :param text_no_tax_before_first_date: line under the total of invoices before the first
@@ -572,7 +573,7 @@ class Steuerregeln(object):
             self.title = "Ust"
 
     @classmethod
-    def from_config(cls, cfg) -> "Steuerregeln":
+    def from_config(cls, cfg: ConfigParser) -> "Steuerregeln":
         """
         read the rules from section [umsatzsteuer] of config.ini
 
@@ -672,7 +673,10 @@ class Steuerregeln(object):
         return None if block is None else block.satz(tag)
 
     def included(
-        self, amount, date: datetime, tag: Optional[str] = None
+        self,
+        amount: Union[Decimal, int, Fraction],
+        date: datetime,
+        tag: Optional[str] = None,
     ) -> Optional[Decimal]:
         """
         tax included in amount at the given date, rounded to cents (see :func:`round_cents`)
@@ -729,7 +733,7 @@ class UstAnzeige(object):
         show_invoices: bool = False,
         show_bookings: bool = False,
         receipt: bool = False,
-    ):
+    ) -> None:
         """
         By default, the tax is shown nowhere.
 
@@ -746,7 +750,7 @@ class UstAnzeige(object):
         self.receipt = receipt
 
     @classmethod
-    def from_config(cls, cfg) -> "UstAnzeige":
+    def from_config(cls, cfg: ConfigParser) -> "UstAnzeige":
         """
         read the settings from section [umsatzsteuer] of config.ini
 
@@ -975,7 +979,9 @@ class Rechnung(object):
             for text, _, tax in posten
         ]
 
-    def ust_csv(self, fmt, no_tax_text: Optional[str] = None) -> List[Tuple[str, str]]:
+    def ust_csv(
+        self, fmt: Callable[[Decimal], str], no_tax_text: Optional[str] = None
+    ) -> List[Tuple[str, str]]:
         """
         tax for the CSV export: one (value, text) per tax rate and text
 
@@ -1012,7 +1018,7 @@ class Rechnung(object):
         return self._zahlungsart
 
     @staticmethod
-    def _load_zahlungsarten(cur, rechnungen: List["Rechnung"]) -> None:
+    def _load_zahlungsarten(cur: sqlite3.Cursor, rechnungen: List["Rechnung"]) -> None:
         """
         find the payment of each of the given invoices, see :attr:`zahlungsart`
 
@@ -1085,7 +1091,7 @@ class Rechnung(object):
             else:
                 r._zahlungsart = texts[0]
 
-    def to_string(self, show_ust: bool = False):
+    def to_string(self, show_ust: bool = False) -> str:
         """
         the invoice as text, as in "kassenbuch.py show"
 
@@ -1178,7 +1184,7 @@ class Rechnung(object):
             cls._load_zahlungsarten(cur, [b])
         return b
 
-    def store(self, cur, steuer_tag: Optional[str] = None):
+    def store(self, cur: sqlite3.Cursor, steuer_tag: Optional[str] = None) -> None:
         """
         store the invoice as a new invoice, with the tax fixed by :meth:`ust_festlegen`
 
@@ -1278,7 +1284,7 @@ class Rechnung(object):
 
         return r
 
-    def beleg_text(self, cfg) -> str:
+    def beleg_text(self, cfg: ConfigParser) -> str:
         """
         the receipt as sent to the printer (without the logo), with header and footer
         from config.ini, see :meth:`Kasse.beleg_speichern`. The included tax is shown
@@ -1295,7 +1301,7 @@ class Rechnung(object):
             show_ust=UstAnzeige.from_config(cfg).receipt,
         ).replace("ẞ", "ß")
 
-    def print_receipt(self, cfg, text: Optional[str] = None):
+    def print_receipt(self, cfg: ConfigParser, text: Optional[str] = None) -> None:
         """
         print the receipt on the network printer given in section [receipt] of config.ini
 
@@ -1335,13 +1341,13 @@ class Buchung(object):
 
     def __init__(
         self,
-        konto,
-        betrag,
-        rechnung=None,
-        kommentar=None,
-        id=None,
+        konto: str,
+        betrag: Decimal,
+        rechnung: Optional[int] = None,
+        kommentar: Optional[str] = None,
+        id: Optional[int] = None,
         datum: Optional[datetime] = None,
-    ):
+    ) -> None:
         """
         :param konto: name of the account
         :param betrag: amount in EUR (Decimal), may be negative
@@ -1447,7 +1453,7 @@ class Buchung(object):
             return None
         return -tax if self.betrag < 0 else tax
 
-    def to_string(self, show_ust: bool = False):
+    def to_string(self, show_ust: bool = False) -> str:
         """
         the booking as one line of a table, for the column titles see :attr:`header` and
         :meth:`header_ust`
@@ -1831,7 +1837,7 @@ class Kasse(object):
         self,
         from_date: Optional[datetime] = None,
         until_date: Optional[datetime] = None,
-    ):
+    ) -> List["Rechnung"]:
         """
         get invoices between the given dates.
 
@@ -2133,7 +2139,7 @@ class Kunde(object):
 
         return b
 
-    def store(self, cur) -> None:
+    def store(self, cur: sqlite3.Cursor) -> None:
         """
         store the account and its bookings: as a new account if :attr:`id` is None, else
         overwrite the existing one
@@ -2182,7 +2188,7 @@ class Kunde(object):
 
         return self.id
 
-    def _load_buchungen(self, cur) -> None:
+    def _load_buchungen(self, cur: sqlite3.Cursor) -> None:
         """loads all transactions of a client (by id) and discards current transactions
 
         This function loads all transactions of a client. The id of the client is specified in
@@ -2791,7 +2797,9 @@ def parse_args(argv=sys.argv[1:]):
     return args
 
 
-def show_or_export(args, k: "Kasse", anzeige: UstAnzeige, startup_time) -> None:
+def show_or_export(
+    args: argparse.Namespace, k: "Kasse", anzeige: UstAnzeige, startup_time: datetime
+) -> None:
     """
     the actions "show" and "export" of main()
 
