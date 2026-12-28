@@ -59,7 +59,7 @@ def verify_sum(curKb, start, end, magposSumWithoutIgnored, magposSumIgnored):
     try:
         curKb.execute(
             "SELECT betrag, kommentar, datum FROM buchung WHERE konto = 'FAUKarte' AND datum BETWEEN ? AND ?;",
-            (start, end),
+            (start.isoformat(" "), end.isoformat(" ")),
         )
         for row in curKb.fetchall():
             kbSumme += Decimal(row[0]).quantize(Decimal(".01"))
@@ -162,7 +162,7 @@ if __name__ == "__main__":
         con.text_factory = str
         cur.execute(
             "SELECT timestamp_payed, cardnumber, oldbalance, amount, newbalance,  datum, status, info, payed, ID FROM MagPosLog WHERE datum >= ? AND datum <= ? ORDER BY datum ASC",
-            (startdate, enddate),
+            (startdate.isoformat(" "), enddate.isoformat(" ")),
         )
 
         conKb = sqlite3.connect(args.kassenbuch)
@@ -258,7 +258,11 @@ if __name__ == "__main__":
             # Determine corresponding rechnung
             curKb.execute(
                 "SELECT rechnung, datum FROM buchung WHERE konto = 'FAUKarte' AND (abs(betrag - ?) < 1e-4) AND datum BETWEEN ? AND ? ",
-                (str(amount), timestamp, timestamp + timedelta(seconds=20)),
+                (
+                    str(amount),
+                    timestamp.isoformat(" "),
+                    (timestamp + timedelta(seconds=20)).isoformat(" "),
+                ),
             )
             safetyCounter = 0
             rechnungsnr = -1
